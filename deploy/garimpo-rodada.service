@@ -1,0 +1,16 @@
+[Unit]
+Description=Garimpo: buscar e julgar vídeos novos
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.config/garimpo
+EnvironmentFile=-%h/.config/garimpo/anthropic.env
+# Mantém o yt-dlp em dia (o YouTube muda sempre). Se o seu yt-dlp veio de pip, troque por "pip install -U yt-dlp".
+ExecStartPre=-/usr/bin/env yt-dlp -U
+ExecStart=%h/.local/bin/garimpo -c %h/.config/garimpo/garimpo.toml rodar
+# Prioridade mínima: o computador continua livre para o resto.
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+TimeoutStartSec=2h

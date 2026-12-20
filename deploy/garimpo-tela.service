@@ -1,0 +1,15 @@
+[Unit]
+Description=Garimpo: tela
+After=network-online.target
+# Se a rede (por exemplo o Tailscale) demorar a subir, continua tentando.
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=%h/.config/garimpo
+ExecStart=%h/.local/bin/garimpo -c %h/.config/garimpo/garimpo.toml servir
+Restart=always
+RestartSec=15
+Nice=10
+
+[Install]
+WantedBy=default.target

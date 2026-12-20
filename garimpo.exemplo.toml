@@ -1,0 +1,68 @@
+# Configuração do Garimpo. Copie para garimpo.toml e ajuste ao seu gosto.
+
+[geral]
+banco = "garimpo.db"
+yt_dlp = "yt-dlp"
+resultados_por_busca = 12   # resultados lidos de cada busca
+videos_por_canal = 4        # vídeos recentes lidos de cada canal bom
+periodo = "mes"             # "semana" ou "mes"
+julgar_por_rodada = 60      # máximo de vídeos que a IA julga por rodada
+
+[ia]
+# "anthropic" usa a API da Anthropic (defina ANTHROPIC_API_KEY).
+# "openai" usa qualquer servidor compatível, como Ollama ou llama.cpp (preencha url).
+provedor = "anthropic"
+modelo = "claude-haiku-5-5"
+# url = "http://localhost:11434/v1"
+teto_mensal_usd = 3.0       # ao chegar aqui, para de julgar até o mês virar
+preco_entrada = 0.10        # dólares por milhão de tokens de entrada
+preco_saida = 0.50          # dólares por milhão de tokens de saída
+nota_minima = 7             # só aparece o que tirar 7 ou mais
+palavras_da_legenda = 2500  # quanto da legenda a IA lê
+gosto = """
+Gosto de quem entende do assunto e mostra na prática.
+Não quero tragédia, polêmica, coach nem vídeo que só existe para vender.
+"""
+
+[filtro]
+duracao_minima = 300        # segundos; descarta Shorts e vídeos rasos
+duracao_maxima = 10800
+idiomas = ["pt", "en"]     # vazio aceita qualquer idioma
+mediana_minima_canal = 100 # canal quase sem público leva no máximo nota 6 (0 desliga)
+titulo_proibido = [
+  "você não vai acreditar", "ninguém te conta", "chocante", "urgente", "acabou para",
+  "you won't believe", "shocking", "gone wrong", "exposed", "the truth about",
+]
+
+[web]
+endereco = "127.0.0.1:8470"
+
+[[tema]]
+nome = "Motos"
+buscas.pt = ["avaliação de motocicleta", "viagem de moto documentário", "mecânica de moto explicada"]
+buscas.en = ["motorcycle review ride", "motorcycle travel documentary", "motorcycle engine explained"]
+
+[[tema]]
+nome = "Carros"
+buscas.pt = ["avaliação de carro teste completo", "história do automóvel"]
+buscas.en = ["car review in depth", "how car engines work", "automotive history documentary"]
+
+[[tema]]
+nome = "Tecnologia"
+buscas.pt = ["tecnologia explicada", "análise técnica de aparelho"]
+buscas.en = ["technology explained deep dive", "engineering explained", "tech teardown"]
+
+[[tema]]
+nome = "Ciência"
+buscas.pt = ["divulgação científica", "física explicada", "astronomia"]
+buscas.en = ["science explained", "physics explained", "space science documentary"]
+
+[[tema]]
+nome = "Filmes"
+buscas.pt = ["análise de filme", "crítica de cinema ensaio"]
+buscas.en = ["film analysis video essay", "how this movie was made", "cinematography breakdown"]
+
+[[tema]]
+nome = "Viagens"
+buscas.pt = ["documentário de viagem", "vlog de viagem cultura local"]
+buscas.en = ["travel documentary", "slow travel vlog culture", "travel film"]

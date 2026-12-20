@@ -196,10 +196,19 @@ pub async fn julgar(cfg: &Config, banco: &Banco, yt: &YouTube, juiz: &Juiz, limi
                         nota = nota.min(6);
                     }
                 }
+                // Cada IA escreve o tema de um jeito ("motos", "Motos", "Outro"):
+                // vale o nome da lista, e na dúvida o tema da busca que achou o vídeo.
+                let tema = cfg
+                    .temas
+                    .iter()
+                    .find(|t| t.nome.to_lowercase() == x.tema.trim().to_lowercase())
+                    .map(|t| t.nome.clone())
+                    .or_else(|| cfg.temas.iter().find(|t| t.nome == v.tema).map(|t| t.nome.clone()))
+                    .unwrap_or_else(|| x.tema.trim().to_string());
                 banco.guardar_nota(
                     &v.id,
                     nota,
-                    &x.tema,
+                    &tema,
                     &x.resumo,
                     &x.porque,
                     [x.caca_clique, x.desgraca, x.conselho_vazio, x.propaganda],

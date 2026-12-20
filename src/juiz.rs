@@ -39,36 +39,110 @@ pub struct Resultado {
     pub custo: f64,
 }
 
+/// IAs que falam o protocolo de chat da OpenAI: nome, endereço padrão e variável da chave.
+/// Quase todas as IAs do mercado, ocidentais e chinesas, aceitam esse protocolo.
+pub const PROVEDORES: &[(&str, &str, &str)] = &[
+    ("openai", "https://api.openai.com/v1", "OPENAI_API_KEY"),
+    ("deepseek", "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY"),
+    ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY"),
+    ("qwen", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "DASHSCOPE_API_KEY"),
+    ("kimi", "https://api.moonshot.ai/v1", "MOONSHOT_API_KEY"),
+    ("glm", "https://api.z.ai/api/paas/v4", "ZAI_API_KEY"),
+    ("mistral", "https://api.mistral.ai/v1", "MISTRAL_API_KEY"),
+    ("groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY"),
+    ("openrouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+    ("grok", "https://api.x.ai/v1", "XAI_API_KEY"),
+    ("together", "https://api.together.xyz/v1", "TOGETHER_API_KEY"),
+    ("perplexity", "https://api.perplexity.ai", "PERPLEXITY_API_KEY"),
+    ("ollama", "http://localhost:11434/v1", ""),
+    ("lmstudio", "http://localhost:1234/v1", ""),
+    ("compativel", "", "IA_API_KEY"),
+];
+
+/// Outros nomes que as pessoas usam para a mesma IA.
+fn nome_oficial(provedor: &str) -> String {
+    let p = provedor.trim().to_lowercase();
+    match p.as_str() {
+        "claude" => "anthropic",
+        "chatgpt" | "gpt" => "openai",
+        "google" => "gemini",
+        "alibaba" | "dashscope" | "tongyi" => "qwen",
+        "moonshot" => "kimi",
+        "zhipu" | "zai" | "z.ai" | "chatglm" | "bigmodel" => "glm",
+        "xai" | "x.ai" => "grok",
+        "local" | "llama.cpp" | "vllm" => "compativel",
+        _ => p.as_str(),
+    }
+    .to_string()
+}
+
+/// Conexão com uma IA do protocolo de chat da OpenAI.
+struct Compativel {
+    url: String,
+    chave: Option<String>,
+    /// Algumas IAs recusam o pedido de "responda em JSON"; aí o pedido vai sem ele.
+    sem_formato: std::sync::atomic::AtomicBool,
+}
+
 pub struct Juiz {
     cfg: Config,
     anthropic: Option<anthropic::Client>,
+    compativel: Option<Compativel>,
     http: reqwest::Client,
     instrucoes: String,
 }
 
 impl Juiz {
     pub fn novo(cfg: &Config) -> Result<Self> {
-        let anthropic = if cfg.ia.provedor == "anthropic" {
-            Some(anthropic::Client::from_env().context(
-                "falta a chave da Anthropic: defina ANTHROPIC_API_KEY (ou use provedor = \"openai\" com um modelo local)",
-            )?)
+        let provedor = nome_oficial(&cfg.ia.provedor);
+        let mut anthropic = None;
+        let mut compativel = None;
+        if provedor == "anthropic" {
+            anthropic = Some(anthropic::Client::from_env().context(
+                "falta a chave da Anthropic: coloque ANTHROPIC_API_KEY no arquivo de chave (veja o README)",
+            )?);
         } else {
-            None
-        };
+            let Some(&(_, url_padrao, env_padrao)) = PROVEDORES.iter().find(|(n, _, _)| *n == provedor) else {
+                let nomes: Vec<&str> = PROVEDORES.iter().map(|(n, _, _)| *n).collect();
+                bail!("provedor desconhecido / unknown provider: \"{}\". Use \"anthropic\" ou um destes: {}", cfg.ia.provedor, nomes.join(", "));
+            };
+            let url = cfg.ia.url.clone().unwrap_or_else(|| url_padrao.to_string());
+            if url.is_empty() {
+                bail!("provedor \"compativel\" precisa de url, por exemplo url = \"http://localhost:8000/v1\"");
+            }
+            let env = cfg.ia.chave_env.clone().unwrap_or_else(|| env_padrao.to_string());
+            let chave = [env.as_str(), "IA_API_KEY"]
+                .iter()
+                .filter(|e| !e.is_empty())
+                .find_map(|e| std::env::var(e).ok().filter(|v| !v.trim().is_empty()));
+            // IA na própria máquina ou na rede de casa pode não pedir chave.
+            let local = matches!(provedor.as_str(), "ollama" | "lmstudio" | "compativel");
+            if chave.is_none() && !local {
+                bail!("falta a chave da IA / missing API key: coloque {env}=... no arquivo de chave (veja o README)");
+            }
+            if cfg.ia.preco_entrada == 0.0 && cfg.ia.preco_saida == 0.0 && !local {
+                eprintln!("aviso: preco_entrada e preco_saida estão em 0, então o teto do mês não consegue segurar o gasto");
+            }
+            compativel = Some(Compativel { url, chave, sem_formato: false.into() });
+        }
         Ok(Self {
             instrucoes: instrucoes(cfg),
             cfg: cfg.clone(),
             anthropic,
-            http: reqwest::Client::new(),
+            compativel,
+            http: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(180))
+                .build()
+                .expect("cliente http"),
         })
     }
 
     pub async fn julgar(&self, e: &Entrada<'_>, gostei: &[Exemplo], nao_gostei: &[Exemplo]) -> Result<Resultado> {
         let pedido = montar_pedido(e, gostei, nao_gostei);
-        match self.cfg.ia.provedor.as_str() {
-            "anthropic" => self.julgar_anthropic(pedido).await,
-            "openai" => self.julgar_openai(pedido).await,
-            p => bail!("provedor desconhecido: {p} (use \"anthropic\" ou \"openai\")"),
+        if self.anthropic.is_some() {
+            self.julgar_anthropic(pedido).await
+        } else {
+            self.julgar_compativel(pedido).await
         }
     }
 
@@ -94,33 +168,118 @@ impl Juiz {
         Ok(Resultado { veredito, custo })
     }
 
-    async fn julgar_openai(&self, pedido: String) -> Result<Resultado> {
-        let url = self
-            .cfg
-            .ia
-            .url
-            .as_deref()
-            .context("provedor \"openai\" precisa de url, por exemplo http://localhost:11434/v1")?;
-        let mut req = self.http.post(format!("{}/chat/completions", url.trim_end_matches('/')));
-        if let Ok(chave) = std::env::var("OPENAI_API_KEY") {
-            req = req.bearer_auth(chave);
-        }
-        let corpo = serde_json::json!({
-            "model": self.cfg.ia.modelo,
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": format!("{}\n\n{}", self.instrucoes, FORMATO_JSON)},
-                {"role": "user", "content": pedido},
-            ],
-        });
-        let r: serde_json::Value = req.json(&corpo).send().await?.error_for_status()?.json().await?;
-        let texto = r["choices"][0]["message"]["content"].as_str().context("resposta vazia")?;
-        let veredito: Veredito = serde_json::from_str(texto).context("a IA não devolveu o formato pedido")?;
+    async fn julgar_compativel(&self, pedido: String) -> Result<Resultado> {
+        use std::sync::atomic::Ordering;
+        let c = self.compativel.as_ref().expect("conexão compatível");
+        let endereco = format!("{}/chat/completions", c.url.trim_end_matches('/'));
+        let mensagens = serde_json::json!([
+            {"role": "system", "content": format!("{}\n\n{}", self.instrucoes, FORMATO_JSON)},
+            {"role": "user", "content": pedido},
+        ]);
+        let mut tentativa = 0;
+        let mut com_formato = !c.sem_formato.load(Ordering::Relaxed);
+        let r: serde_json::Value = loop {
+            tentativa += 1;
+            let mut corpo = serde_json::json!({ "model": self.cfg.ia.modelo, "messages": mensagens });
+            if com_formato {
+                corpo["response_format"] = serde_json::json!({ "type": "json_object" });
+            }
+            let mut req = self.http.post(&endereco).json(&corpo);
+            if let Some(chave) = &c.chave {
+                req = req.bearer_auth(chave);
+            }
+            let resp = match req.send().await {
+                Ok(r) => r,
+                Err(e) if tentativa < 3 => {
+                    eprintln!("IA sem resposta ({e}); tento de novo");
+                    tokio::time::sleep(std::time::Duration::from_secs(5 * tentativa)).await;
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let status = resp.status();
+            if status.is_success() {
+                if !com_formato {
+                    // Deu certo sem o "responda em JSON": nas próximas, já vai sem.
+                    c.sem_formato.store(true, Ordering::Relaxed);
+                }
+                break resp.json().await?;
+            }
+            let texto = resp.text().await.unwrap_or_default();
+            // Pedido recusado: talvez a IA não aceite o "responda em JSON". Tenta sem.
+            if (status.as_u16() == 400 || status.as_u16() == 422) && com_formato {
+                com_formato = false;
+                continue;
+            }
+            // Fila cheia ou instabilidade: espera e tenta de novo.
+            if (status.as_u16() == 429 || status.is_server_error()) && tentativa < 3 {
+                tokio::time::sleep(std::time::Duration::from_secs(10 * tentativa)).await;
+                continue;
+            }
+            bail!("a IA recusou o pedido ({status}): {}", texto.chars().take(300).collect::<String>());
+        };
+        let texto = texto_da_resposta(&r["choices"][0]["message"]["content"]).context("resposta vazia")?;
+        let veredito = ler_veredito(&texto)?;
         let custo = (r["usage"]["prompt_tokens"].as_f64().unwrap_or(0.0) * self.cfg.ia.preco_entrada
             + r["usage"]["completion_tokens"].as_f64().unwrap_or(0.0) * self.cfg.ia.preco_saida)
             / 1_000_000.0;
         Ok(Resultado { veredito, custo })
     }
+}
+
+/// O conteúdo vem como texto ou como lista de pedaços, conforme a IA.
+fn texto_da_resposta(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Array(partes) => Some(
+            partes
+                .iter()
+                .filter_map(|p| p["text"].as_str().or(p.as_str()))
+                .collect::<Vec<_>>()
+                .join(""),
+        ),
+        _ => None,
+    }
+}
+
+/// Lê a nota com tolerância: cada IA responde de um jeito (cercas de código,
+/// raciocínio entre <think>, número como texto, sim/não no lugar de true/false).
+pub fn ler_veredito(texto: &str) -> Result<Veredito> {
+    let mut t = texto.to_string();
+    while let (Some(i), Some(j)) = (t.find("<think>"), t.find("</think>")) {
+        if j < i {
+            break;
+        }
+        t.replace_range(i..j + "</think>".len(), "");
+    }
+    let (Some(ini), Some(fim)) = (t.find('{'), t.rfind('}')) else {
+        bail!("a IA não devolveu a nota no formato pedido: {}", texto.chars().take(200).collect::<String>());
+    };
+    let v: serde_json::Value = serde_json::from_str(&t[ini..=fim])
+        .with_context(|| format!("a IA devolveu um JSON quebrado: {}", texto.chars().take(200).collect::<String>()))?;
+    let nota = match &v["nota"] {
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::String(s) => s.trim().replace(',', ".").split('/').next().and_then(|x| x.trim().parse().ok()),
+        _ => None,
+    }
+    .context("a IA não deu a nota")?;
+    let texto_de = |k: &str| v[k].as_str().unwrap_or("").trim().to_string();
+    let sim = |k: &str| match &v[k] {
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::Number(n) => n.as_f64().unwrap_or(0.0) != 0.0,
+        serde_json::Value::String(s) => matches!(s.trim().to_lowercase().as_str(), "true" | "sim" | "yes" | "1"),
+        _ => false,
+    };
+    Ok(Veredito {
+        nota: nota.round().clamp(0.0, 10.0) as u8,
+        tema: texto_de("tema"),
+        resumo: texto_de("resumo"),
+        porque: texto_de("porque"),
+        caca_clique: sim("caca_clique"),
+        desgraca: sim("desgraca"),
+        conselho_vazio: sim("conselho_vazio"),
+        propaganda: sim("propaganda"),
+    })
 }
 
 const FORMATO_JSON: &str = r#"Responda só com JSON neste formato:
@@ -196,4 +355,78 @@ fn montar_pedido(e: &Entrada<'_>, gostei: &[Exemplo], nao_gostei: &[Exemplo]) ->
         e.legenda.unwrap_or("(sem legenda)"),
     ));
     s
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn le_respostas_de_varias_ias() {
+        let v = ler_veredito(r#"{"nota": 8, "tema": "Motos", "resumo": "r", "porque": "p", "caca_clique": false, "desgraca": false, "conselho_vazio": false, "propaganda": false}"#).unwrap();
+        assert_eq!(v.nota, 8);
+        // Cerca de código e texto antes
+        let v = ler_veredito("Claro! Aqui está:\n```json\n{\"nota\": \"7\", \"tema\": \"Carros\", \"caca_clique\": \"sim\"}\n```").unwrap();
+        assert_eq!((v.nota, v.tema.as_str(), v.caca_clique, v.desgraca), (7, "Carros", true, false));
+        // Raciocínio entre <think> (DeepSeek, Qwen) com chaves dentro
+        let v = ler_veredito("<think>pensando {nota: 2}</think>{\"nota\": 9.4, \"desgraca\": 1}").unwrap();
+        assert_eq!((v.nota, v.desgraca), (9, true));
+        // Nota "6/10" e fora da escala
+        assert_eq!(ler_veredito(r#"{"nota": "6/10"}"#).unwrap().nota, 6);
+        assert_eq!(ler_veredito(r#"{"nota": 15}"#).unwrap().nota, 10);
+        assert!(ler_veredito("não sei").is_err());
+        assert!(ler_veredito(r#"{"tema": "x"}"#).is_err());
+    }
+
+    /// Servidor de mentira no formato da OpenAI: recusa o "responda em JSON",
+    /// exige a chave e devolve o conteúdo em pedaços, como algumas IAs fazem.
+    #[tokio::test]
+    async fn conversa_com_ia_compativel() {
+        use axum::{Json, Router, http::HeaderMap, routing::post};
+        async fn chat(h: HeaderMap, Json(c): Json<serde_json::Value>) -> axum::response::Response {
+            use axum::response::IntoResponse;
+            if h.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer teste") {
+                return (axum::http::StatusCode::UNAUTHORIZED, "sem chave").into_response();
+            }
+            if c.get("response_format").is_some() {
+                return (axum::http::StatusCode::BAD_REQUEST, "response_format not supported").into_response();
+            }
+            Json(serde_json::json!({
+                "choices": [{"message": {"content": [{"type": "text", "text": "<think>hmm</think>```json\n{\"nota\": 8, \"tema\": \"motos\"}\n```"}]}}],
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 100}
+            }))
+            .into_response()
+        }
+        let ouvinte = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let porta = ouvinte.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(ouvinte, Router::new().route("/v1/chat/completions", post(chat))).await });
+
+        unsafe { std::env::set_var("GARIMPO_TESTE_CHAVE", "teste") };
+        let cfg: Config = toml::from_str(&format!(
+            "[ia]\nprovedor = \"compativel\"\nmodelo = \"x\"\nurl = \"http://127.0.0.1:{porta}/v1\"\nchave_env = \"GARIMPO_TESTE_CHAVE\"\npreco_entrada = 1.0\npreco_saida = 10.0\n[[tema]]\nnome = \"Motos\"\nbuscas = {{ pt = [\"moto\"] }}\n"
+        ))
+        .unwrap();
+        let juiz = Juiz::novo(&cfg).unwrap();
+        let e = Entrada {
+            titulo: "t", canal: "c", duracao: 600, views: 10, publicado: None, idioma: None,
+            descricao: "", legenda: None, perfil_canal: None,
+        };
+        for _ in 0..2 {
+            let r = juiz.julgar(&e, &[], &[]).await.unwrap();
+            assert_eq!(r.veredito.nota, 8);
+            assert!((r.custo - 0.002).abs() < 1e-9);
+        }
+        assert!(juiz.compativel.as_ref().unwrap().sem_formato.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn nomes_populares() {
+        assert_eq!(nome_oficial("ChatGPT"), "openai");
+        assert_eq!(nome_oficial("Claude"), "anthropic");
+        assert_eq!(nome_oficial("zhipu"), "glm");
+        assert_eq!(nome_oficial("xAI"), "grok");
+        for (n, _, _) in PROVEDORES {
+            assert_eq!(nome_oficial(n), *n);
+        }
+    }
 }

@@ -50,12 +50,17 @@ impl Default for Geral {
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct Ia {
-    /// "anthropic" ou "openai" (qualquer servidor compatível, como Ollama ou llama.cpp).
+    /// Qual IA usar: "anthropic", "openai", "deepseek", "gemini", "qwen", "kimi", "glm",
+    /// "mistral", "groq", "openrouter", "grok", "together", "perplexity", "ollama",
+    /// "lmstudio" ou "compativel" (qualquer outra que fale o protocolo de chat da OpenAI).
     pub provedor: String,
     pub modelo: String,
-    /// Endereço do servidor compatível com OpenAI (só para provedor = "openai").
+    /// Endereço da IA. Só é obrigatório para "compativel"; nos outros, troca o padrão.
     #[serde(default)]
     pub url: Option<String>,
+    /// Nome da variável de ambiente com a chave, se não quiser o nome padrão do provedor.
+    #[serde(default)]
+    pub chave_env: Option<String>,
     /// Teto de gasto por mês, em dólares. Ao chegar nele, o Garimpo para de julgar até o mês virar.
     #[serde(default = "teto_padrao")]
     pub teto_mensal_usd: f64,

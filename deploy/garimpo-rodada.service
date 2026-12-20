@@ -6,6 +6,7 @@ After=network-online.target
 Type=oneshot
 WorkingDirectory=%h/.config/garimpo
 EnvironmentFile=-%h/.config/garimpo/anthropic.env
+EnvironmentFile=-%h/.config/garimpo/chave.env
 # Mantém o yt-dlp em dia (o YouTube muda sempre). Se o seu yt-dlp veio de pip, troque por "pip install -U yt-dlp".
 ExecStartPre=-/usr/bin/env yt-dlp -U
 ExecStart=%h/.local/bin/garimpo -c %h/.config/garimpo/garimpo.toml rodar

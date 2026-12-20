@@ -142,6 +142,15 @@ garimpo -c ~/.config/garimpo/garimpo.toml serve   # open the page at http://127.
 
 Other commands: `coletar` (collect only, free), `julgar` (score only), `lista` (print in the terminal) and `atualizar-canais` (fetch channel pictures).
 
+### On the page
+
+- **Continue watching**: close a video halfway and it comes back at the top of the home page, starting where you stopped. A gold bar under each thumbnail shows how much you have seen.
+- **History**: every video you watched, newest first. Remove one, or clear it all.
+- **Favorites**: tap Favorite on a video (or in the ⋮ menu) to keep it. Favorites do not change what the AI learns about your taste; only Like and Dislike do.
+- **Liked**: the videos you marked with Like.
+
+The menu sits on the left on a computer and at the bottom on a phone. Each profile has its own history and favorites.
+
 ### Run on its own
 
 `deploy/` has systemd user services: the page stays on, and a round runs every 6 hours at the lowest priority, so it doesn't slow the computer down. Both read the key from `chave.env`.

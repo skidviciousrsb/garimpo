@@ -144,6 +144,15 @@ garimpo -c ~/.config/garimpo/garimpo.toml servir   # abre a tela em http://127.0
 
 Outros comandos: `coletar` (só busca, grátis), `julgar` (só dá as notas), `lista` (mostra no terminal) e `atualizar-canais` (busca a foto dos canais).
 
+### Na tela
+
+- **Continuar assistindo**: fechou o vídeo no meio, ele volta no alto da página inicial e recomeça de onde você parou. Uma barra dourada embaixo da capa mostra quanto você já viu.
+- **Histórico**: todos os vídeos que você assistiu, do mais recente para o mais antigo. Dá para tirar um ou limpar tudo.
+- **Favoritos**: toque em Favoritar no vídeo (ou no menu ⋮) para guardar. Favorito não muda o que a IA aprende do seu gosto; só Gostei e Não gostei mudam.
+- **Gostei**: os vídeos que você marcou com Gostei.
+
+O menu fica à esquerda no computador e embaixo no celular. Cada perfil tem o próprio histórico e os próprios favoritos.
+
 ### Rodar sozinho
 
 Em `deploy/` há serviços do systemd: a tela fica sempre ligada e a rodada acontece a cada 6 horas, com prioridade mínima para não pesar no computador. Os dois leem a chave do `chave.env`.

@@ -111,6 +111,13 @@ pub async fn servir(cfg: Config, banco: Banco, caminho_config: std::path::PathBu
         .route("/ver/{id}", get(ver))
         .route("/opiniao", post(opiniao))
         .route("/bloquear", post(bloquear))
+        .route("/historico", get(pag_historico))
+        .route("/favoritos", get(pag_favoritos))
+        .route("/gostei", get(pag_curtidos))
+        .route("/progresso", post(progresso))
+        .route("/favorito", post(favorito))
+        .route("/historico/tirar", post(tirar_historico))
+        .route("/historico/limpar", post(limpar_historico))
         .route("/estilo.css", get(estilo))
         .route("/app.js", get(app_js))
         .route("/marca.svg", get(marca))
@@ -142,17 +149,18 @@ async fn inicio(State(e): State<Compartilhado>, h: HeaderMap, Query(f): Query<Fi
     let t = textos::de(l);
     let tema = f.tema.filter(|t| !t.is_empty());
     let busca = f.q.map(|q| q.trim().to_string()).filter(|q| !q.is_empty());
-    let (cartoes, gasto, (_, _, julgados, esperando)) = {
+    let (cartoes, continuar, gasto, (_, _, julgados, esperando)) = {
         let Ok(m) = e.bancos(&[&eu, PRINCIPAL]) else {
             return (StatusCode::INTERNAL_SERVER_ERROR, "erro no banco").into_response();
         };
         let b = &m[&eu];
         match (
             b.cartoes(cfg.ia.nota_minima, tema.as_deref(), false, busca.as_deref()),
+            b.continuar(12),
             m[PRINCIPAL].gasto_do_mes(),
             b.resumo(),
         ) {
-            (Ok(c), Ok(g), Ok(r)) => (c, g, r),
+            (Ok(c), Ok(k), Ok(g), Ok(r)) => (c, k, g, r),
             _ => return (StatusCode::INTERNAL_SERVER_ERROR, "erro no banco").into_response(),
         }
     };
@@ -189,18 +197,86 @@ async fn inicio(State(e): State<Compartilhado>, h: HeaderMap, Query(f): Query<Fi
         };
         format!(r#"<p class="vazio">{texto}</p>"#)
     } else {
-        cartoes.iter().map(|c| cartao_grade(c, &volta, l)).collect::<Vec<_>>().join("\n")
+        cartoes.iter().map(|c| cartao_grade(c, &volta, l, Pagina::Inicio)).collect::<Vec<_>>().join("\n")
     };
     let faixa = if procurando && !cartoes.is_empty() {
         format!(r#"<p class="faixa-aviso" role="status">{}</p>"#, t.procurando)
     } else {
         String::new()
     };
+    // "Continuar assistindo": só na página inicial sem filtro, como nas plataformas de vídeo.
+    let prateleira = if continuar.is_empty() || tema.is_some() || busca.is_some() {
+        String::new()
+    } else {
+        format!(
+            r#"<section class="prateleira" id="continuar" aria-labelledby="continuar-titulo">
+  <h2 id="continuar-titulo">{titulo}</h2>
+  <div class="fileira">{cartoes}</div>
+</section>"#,
+            titulo = t.continuar,
+            cartoes = continuar.iter().map(|c| cartao_grade(c, "/", l, Pagina::Continuar)).collect::<Vec<_>>().join("\n"),
+        )
+    };
 
-    // Os dados de cada vídeo vão junto com a página: abrir o vídeo, filtrar e opinar
-    // acontecem na própria tela, sem nova viagem até o servidor.
+    let json = dados_json(cartoes.iter().chain(continuar.iter()), l, t);
+    let rodape = t
+        .rodape
+        .replace("{julgados}", &julgados.to_string())
+        .replace("{fila}", &esperando.to_string())
+        .replace("{gasto}", &format!("{gasto:.2}"))
+        .replace("{teto}", &format!("{:.2}", cfg.ia.teto_mensal_usd));
+
+    let corpo = format!(
+        r#"{topo}
+<div class="casca" data-pagina="inicio">
+{guia}
+<div class="conteudo">
+<nav class="chips" aria-label="{rotulo_temas}">{chips}</nav>
+{faixa}
+{prateleira}
+<main class="grade">{grade}</main>
+<p class="vazio" id="nada" hidden>{nada}</p>
+<footer class="rodape">{rodape}</footer>
+</div>
+</div>
+{teatro}
+<script type="application/json" id="dados">{json}</script>
+<script type="application/json" id="frases">{frases}</script>"#,
+        topo = topo(busca.as_deref(), t, e.rotulo(&eu).as_deref()),
+        guia = guia(Pagina::Inicio, t),
+        rotulo_temas = t.temas,
+        nada = t.nada,
+        teatro = teatro(t),
+        frases = frases_json(t),
+    );
+    Html(pagina("Garimpo", &corpo, t)).into_response()
+}
+
+/// Onde o cartão aparece: muda o menu de três pontos e o que some ao opinar.
+#[derive(Clone, Copy, PartialEq)]
+enum Pagina {
+    Inicio,
+    Continuar,
+    Historico,
+    Favoritos,
+    Curtidos,
+}
+
+impl Pagina {
+    fn nome(self) -> &'static str {
+        match self {
+            Pagina::Inicio | Pagina::Continuar => "inicio",
+            Pagina::Historico => "historico",
+            Pagina::Favoritos => "favoritos",
+            Pagina::Curtidos => "gostei",
+        }
+    }
+}
+
+/// Os dados de cada vídeo vão junto com a página: abrir o vídeo, filtrar e opinar
+/// acontecem na própria tela, sem nova viagem até o servidor.
+fn dados_json<'a>(cartoes: impl Iterator<Item = &'a Cartao>, l: &str, t: &Textos) -> String {
     let dados: serde_json::Map<String, serde_json::Value> = cartoes
-        .iter()
         .map(|c| {
             (
                 c.id.clone(),
@@ -219,43 +295,131 @@ async fn inicio(State(e): State<Compartilhado>, h: HeaderMap, Query(f): Query<Fi
                     ),
                     "resumo": c.resumo,
                     "porque": c.porque,
+                    "opiniao": c.opiniao,
+                    "visto": c.visto,
+                    "dur": c.duracao,
+                    "favorito": c.favorito,
                 }),
             )
         })
         .collect();
-    let json = serde_json::to_string(&dados).unwrap_or_else(|_| "{}".into()).replace("</", "<\\/");
+    serde_json::to_string(&dados).unwrap_or_else(|_| "{}".into()).replace("</", "<\\/")
+}
 
-    // Frases que o app.js mostra, na língua da tela.
-    let frases = serde_json::json!({
+/// Frases que o app.js mostra, na língua da tela.
+fn frases_json(t: &Textos) -> String {
+    serde_json::json!({
         "sem_conexao": t.sem_conexao,
         "canal_bloqueado": t.canal_bloqueado,
         "por_que": t.por_que,
+        "favoritar": t.favoritar,
+        "favoritado": t.favoritado,
+        "salvar_favorito": t.salvar_favorito,
+        "tirar_favorito": t.tirar_favorito,
+        "aviso_favoritado": t.aviso_favoritado,
+        "aviso_desfavoritado": t.aviso_desfavoritado,
+        "confirmar_limpar": t.confirmar_limpar,
+        "vazio_historico": t.vazio_historico,
+        "vazio_favoritos": t.vazio_favoritos,
+        "vazio_curtidos": t.vazio_curtidos,
     })
     .to_string()
-    .replace("</", "<\\/");
-    let rodape = t
-        .rodape
-        .replace("{julgados}", &julgados.to_string())
-        .replace("{fila}", &esperando.to_string())
-        .replace("{gasto}", &format!("{gasto:.2}"))
-        .replace("{teto}", &format!("{:.2}", cfg.ia.teto_mensal_usd));
+    .replace("</", "<\\/")
+}
 
+// ---------- histórico, favoritos e vídeos com Gostei
+
+async fn pag_historico(State(e): State<Compartilhado>, h: HeaderMap) -> Response {
+    listagem(e, h, Pagina::Historico)
+}
+
+async fn pag_favoritos(State(e): State<Compartilhado>, h: HeaderMap) -> Response {
+    listagem(e, h, Pagina::Favoritos)
+}
+
+async fn pag_curtidos(State(e): State<Compartilhado>, h: HeaderMap) -> Response {
+    listagem(e, h, Pagina::Curtidos)
+}
+
+fn listagem(e: Compartilhado, h: HeaderMap, qual: Pagina) -> Response {
+    let eu = quem!(e, h);
+    let cfg = e.cfg(&eu);
+    let l = cfg.geral.lingua.as_str();
+    let t = textos::de(l);
+    let lista = {
+        let Ok(m) = e.bancos(&[&eu]) else {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "erro no banco").into_response();
+        };
+        let b = &m[&eu];
+        match qual {
+            Pagina::Historico => b.historico(),
+            Pagina::Favoritos => b.favoritos(),
+            _ => b.curtidos(),
+        }
+    };
+    let Ok(lista) = lista else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "erro no banco").into_response();
+    };
+    let (titulo, vazio) = match qual {
+        Pagina::Historico => (t.historico, t.vazio_historico),
+        Pagina::Favoritos => (t.favoritos, t.vazio_favoritos),
+        _ => (t.titulo_curtidos, t.vazio_curtidos),
+    };
+    let volta = format!("/{}", qual.nome());
+    let grade = lista.iter().map(|c| cartao_grade(c, &volta, l, qual)).collect::<Vec<_>>().join("\n");
+    let limpar = if qual == Pagina::Historico && !lista.is_empty() {
+        format!(
+            r#"<form class="limpar" method="post" action="/historico/limpar"><button class="pilula">{ic}<span>{tx}</span></button></form>"#,
+            ic = ICONE_LIXEIRA,
+            tx = t.limpar_historico,
+        )
+    } else {
+        String::new()
+    };
     let corpo = format!(
         r#"{topo}
-<nav class="chips" aria-label="{rotulo_temas}">{chips}</nav>
-{faixa}
+<div class="casca" data-pagina="{nome}">
+{guia}
+<div class="conteudo">
+<div class="cabeca-pagina"><h1>{titulo}</h1>{limpar}</div>
 <main class="grade">{grade}</main>
-<p class="vazio" id="nada" hidden>{nada}</p>
-<footer class="rodape">{rodape}</footer>
+<p class="vazio" id="nada"{nada_oculto}>{vazio}</p>
+</div>
+</div>
 {teatro}
 <script type="application/json" id="dados">{json}</script>
 <script type="application/json" id="frases">{frases}</script>"#,
-        topo = topo(busca.as_deref(), t, e.rotulo(&eu).as_deref()),
-        rotulo_temas = t.temas,
-        nada = t.nada,
+        topo = topo(None, t, e.rotulo(&eu).as_deref()),
+        nome = qual.nome(),
+        guia = guia(qual, t),
+        nada_oculto = if lista.is_empty() { "" } else { " hidden" },
         teatro = teatro(t),
+        json = dados_json(lista.iter(), l, t),
+        frases = frases_json(t),
     );
-    Html(pagina("Garimpo", &corpo, t)).into_response()
+    Html(pagina(titulo, &corpo, t)).into_response()
+}
+
+/// Menu de navegação: à esquerda no computador, embaixo no celular.
+fn guia(atual: Pagina, t: &Textos) -> String {
+    let itens = [
+        (Pagina::Inicio, "/", ICONE_INICIO, t.guia_inicio),
+        (Pagina::Historico, "/historico", ICONE_HISTORICO, t.historico),
+        (Pagina::Favoritos, "/favoritos", ICONE_ESTRELA, t.favoritos),
+        (Pagina::Curtidos, "/gostei", ICONE_GOSTEI, t.curtidos),
+    ];
+    let links = itens
+        .iter()
+        .map(|(p, href, ic, nome)| {
+            let ativo = *p == atual;
+            format!(
+                r#"<a class="guia-item{}" href="{href}"{}>{ic}<span>{nome}</span></a>"#,
+                if ativo { " ativo" } else { "" },
+                if ativo { r#" aria-current="page""# } else { "" },
+            )
+        })
+        .collect::<String>();
+    format!(r#"<nav class="guia" aria-label="{}">{links}</nav>"#, t.menu_principal)
 }
 
 async fn ver(State(e): State<Compartilhado>, h: HeaderMap, Path(id): Path<String>) -> Response {
@@ -292,9 +456,9 @@ async fn ver(State(e): State<Compartilhado>, h: HeaderMap, Path(id): Path<String
     // youtube-nocookie e rel=0: sem sugestões de outros canais no fim do vídeo.
     let corpo = format!(
         r#"{topo}
-<main class="assistir">
+<main class="assistir" data-pagina="ver">
   <section class="principal">
-    <div class="player"><iframe src="https://www.youtube-nocookie.com/embed/{id}?rel=0&modestbranding=1&autoplay=1" title="{titulo}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe></div>
+    <div class="player"><iframe id="v-player" data-id="{id}" data-visto="{visto}" data-dur="{dur_s}" title="{titulo}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe></div>
     <h1 class="titulo-video">{titulo}</h1>
     <div class="faixa">
       <div class="canal">{avatar}<div><div class="nome-canal">{canal}</div><div class="cinza">{tema}{idioma}</div></div></div>
@@ -303,6 +467,7 @@ async fn ver(State(e): State<Compartilhado>, h: HeaderMap, Path(id): Path<String
           <form class="no-lugar" data-acao="gostei" method="post" action="/opiniao"><input type="hidden" name="id" value="{id}"><input type="hidden" name="gostou" value="1"><input type="hidden" name="volta" value="{aqui}"><button class="pilula{g1}" aria-pressed="{g1b}">{ic_gostei}<span>{tx_gostei}</span></button></form>
           <form class="no-lugar" data-acao="nao" method="post" action="/opiniao"><input type="hidden" name="id" value="{id}"><input type="hidden" name="gostou" value="0"><input type="hidden" name="volta" value="{aqui}"><button class="pilula{g0}" aria-pressed="{g0b}">{ic_nao}<span>{tx_nao}</span></button></form>
         </div>
+        <form class="no-lugar" data-acao="favoritar" method="post" action="/favorito"><input type="hidden" name="id" value="{id}"><input type="hidden" name="sim" value="{fav_prox}"><input type="hidden" name="volta" value="{aqui}"><button class="pilula{fav}" aria-pressed="{favb}">{ic_estrela}<span>{tx_fav}</span></button></form>
         <form class="no-lugar" data-acao="bloquear" method="post" action="/bloquear"><input type="hidden" name="id" value="{id}"><input type="hidden" name="volta" value="/"><button class="pilula">{ic_bloq}<span>{tx_bloq}</span></button></form>
         <a class="pilula" href="https://www.youtube.com/watch?v={id}" target="_blank" rel="noopener">{ic_abrir}<span>{tx_abrir}</span></a>
       </div>
@@ -337,6 +502,13 @@ async fn ver(State(e): State<Compartilhado>, h: HeaderMap, Path(id): Path<String
         g1b = gostou,
         g0 = if nao_gostou { " marcado" } else { "" },
         g0b = nao_gostou,
+        fav = if c.favorito { " marcado" } else { "" },
+        favb = c.favorito,
+        fav_prox = if c.favorito { 0 } else { 1 },
+        tx_fav = if c.favorito { t.favoritado } else { t.favoritar },
+        ic_estrela = ICONE_ESTRELA,
+        visto = c.visto,
+        dur_s = c.duracao,
         ic_gostei = ICONE_GOSTEI,
         ic_nao = ICONE_NAO_GOSTEI,
         ic_bloq = ICONE_BLOQUEAR,
@@ -389,11 +561,35 @@ fn topo(busca: Option<&str>, t: &Textos, perfil: Option<&str>) -> String {
     )
 }
 
-fn cartao_grade(c: &Cartao, volta: &str, l: &str) -> String {
+fn cartao_grade(c: &Cartao, volta: &str, l: &str, onde: Pagina) -> String {
     let t = textos::de(l);
+    let form = |acao: &str, url: &str, extra: String, icone: &str, texto: &str| {
+        format!(
+            r#"<form class="rapido" data-acao="{acao}" method="post" action="{url}"><input type="hidden" name="id" value="{id}">{extra}<input type="hidden" name="volta" value="{volta}"><button>{icone}<span>{texto}</span></button></form>"#,
+            id = esc(&c.id),
+            volta = esc(volta),
+        )
+    };
+    let mut menu = form(
+        "favoritar",
+        "/favorito",
+        format!(r#"<input type="hidden" name="sim" value="{}">"#, if c.favorito { 0 } else { 1 }),
+        ICONE_ESTRELA,
+        if c.favorito { t.tirar_favorito } else { t.salvar_favorito },
+    );
+    match onde {
+        Pagina::Inicio => {
+            menu += &form("nao", "/opiniao", r#"<input type="hidden" name="gostou" value="0">"#.into(), ICONE_NAO_GOSTEI, t.sem_interesse);
+            menu += &form("bloquear", "/bloquear", String::new(), ICONE_BLOQUEAR, t.nunca_mais);
+        }
+        Pagina::Continuar | Pagina::Historico => {
+            menu += &form("tirar-historico", "/historico/tirar", String::new(), ICONE_LIXEIRA, t.tirar_historico);
+        }
+        _ => {}
+    }
     format!(
         r#"<article class="cartao" data-id="{id}" data-tema="{tema}" data-canal="{canal_id}">
-  <a class="capa abrir" href="/ver/{id}"><img src="https://i.ytimg.com/vi/{id}/mqdefault.jpg" alt="" loading="lazy"><span class="tempo">{dur}</span></a>
+  <a class="capa abrir" href="/ver/{id}"><img src="https://i.ytimg.com/vi/{id}/mqdefault.jpg" alt="" loading="lazy"><span class="tempo">{dur}</span>{barra}</a>
   <div class="info">
     {avatar}
     <div class="textos">
@@ -403,15 +599,13 @@ fn cartao_grade(c: &Cartao, volta: &str, l: &str) -> String {
     </div>
     <details class="menu">
       <summary aria-label="{tx_mais}">{pontos}</summary>
-      <div class="menu-lista">
-        <form class="rapido" data-acao="nao" method="post" action="/opiniao"><input type="hidden" name="id" value="{id}"><input type="hidden" name="gostou" value="0"><input type="hidden" name="volta" value="{volta}"><button>{ic_nao}{tx_sem}</button></form>
-        <form class="rapido" data-acao="bloquear" method="post" action="/bloquear"><input type="hidden" name="id" value="{id}"><input type="hidden" name="volta" value="{volta}"><button>{ic_bloq}{tx_bloq}</button></form>
-      </div>
+      <div class="menu-lista">{menu}</div>
     </details>
   </div>
 </article>"#,
         id = esc(&c.id),
         dur = duracao_curta(c.duracao),
+        barra = barra(c, t),
         avatar = avatar(c, "avatar"),
         titulo = esc(&c.titulo),
         canal = esc(&c.canal),
@@ -421,23 +615,30 @@ fn cartao_grade(c: &Cartao, volta: &str, l: &str) -> String {
         quando = c.publicado.as_deref().map(|p| format!(" · {}", quando(p, l).replace(' ', "\u{a0}"))).unwrap_or_default(),
         idioma = nome_idioma(&c.idioma, l),
         tx_mais = t.mais_opcoes,
-        tx_sem = t.sem_interesse,
-        tx_bloq = t.nunca_mais,
         pontos = ICONE_PONTOS,
-        ic_nao = ICONE_NAO_GOSTEI,
-        ic_bloq = ICONE_BLOQUEAR,
-        volta = esc(volta),
     )
 }
 
+/// Barra dourada embaixo da capa: quanto do vídeo a pessoa já viu.
+fn barra(c: &Cartao, t: &Textos) -> String {
+    if c.visto == 0 || c.duracao == 0 {
+        return String::new();
+    }
+    let pct = (c.visto * 100 / c.duracao).clamp(2, 100);
+    let rotulo = if pct >= 95 { t.assistido.to_string() } else { format!("{pct}%") };
+    format!(r#"<span class="barra" role="img" aria-label="{rotulo}"><span style="width:{pct}%"></span></span>"#)
+}
+
 fn cartao_lateral(c: &Cartao, l: &str) -> String {
+    let t = textos::de(l);
     format!(
         r#"<a class="lado" href="/ver/{id}">
-  <span class="capa-p"><img src="https://i.ytimg.com/vi/{id}/mqdefault.jpg" alt="" loading="lazy"><span class="tempo">{dur}</span></span>
+  <span class="capa-p"><img src="https://i.ytimg.com/vi/{id}/mqdefault.jpg" alt="" loading="lazy"><span class="tempo">{dur}</span>{barra}</span>
   <span class="lado-textos"><span class="lado-titulo">{titulo}</span><span class="cinza">{canal}</span><span class="cinza">{views}{idioma}</span></span>
 </a>"#,
         id = esc(&c.id),
         dur = duracao_curta(c.duracao),
+        barra = barra(c, t),
         titulo = esc(&c.titulo),
         canal = esc(&c.canal),
         views = visualizacoes(c.views, l),
@@ -500,6 +701,74 @@ async fn bloquear(State(e): State<Compartilhado>, h: HeaderMap, Form(b): Form<Bl
     match r {
         Ok(()) if h.contains_key("x-garimpo") => StatusCode::NO_CONTENT.into_response(),
         Ok(()) => Redirect::to(volta_segura(b.volta.as_deref())).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "erro ao guardar").into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct Progresso {
+    id: String,
+    /// Segundo em que a pessoa está.
+    s: f64,
+    /// Duração que o player informou (0 se ainda não sabe).
+    d: Option<f64>,
+}
+
+/// O player avisa de tempos em tempos até onde a pessoa assistiu.
+async fn progresso(State(e): State<Compartilhado>, h: HeaderMap, Form(p): Form<Progresso>) -> Response {
+    if !mesma_origem(&h) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let eu = quem!(e, h);
+    if !id_valido(&p.id) || !p.s.is_finite() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let limpo = |x: f64| if x.is_finite() { x.clamp(0.0, 86_400.0) as u64 } else { 0 };
+    match e.bancos(&[&eu]).and_then(|m| m[&eu].marcar_assistido(&p.id, limpo(p.s), limpo(p.d.unwrap_or(0.0)))) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "erro ao guardar").into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct Favorito {
+    id: String,
+    sim: u8,
+    volta: Option<String>,
+}
+
+async fn favorito(State(e): State<Compartilhado>, h: HeaderMap, Form(f): Form<Favorito>) -> Response {
+    if !mesma_origem(&h) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let eu = quem!(e, h);
+    match e.bancos(&[&eu]).and_then(|m| m[&eu].favoritar(&f.id, f.sim == 1)) {
+        Ok(()) if h.contains_key("x-garimpo") => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => Redirect::to(volta_segura(f.volta.as_deref())).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "erro ao guardar").into_response(),
+    }
+}
+
+async fn tirar_historico(State(e): State<Compartilhado>, h: HeaderMap, Form(b): Form<Bloqueio>) -> Response {
+    if !mesma_origem(&h) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let eu = quem!(e, h);
+    match e.bancos(&[&eu]).and_then(|m| m[&eu].tirar_do_historico(&b.id)) {
+        Ok(()) if h.contains_key("x-garimpo") => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => Redirect::to(volta_segura(b.volta.as_deref())).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "erro ao guardar").into_response(),
+    }
+}
+
+async fn limpar_historico(State(e): State<Compartilhado>, h: HeaderMap) -> Response {
+    if !mesma_origem(&h) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let eu = quem!(e, h);
+    match e.bancos(&[&eu]).and_then(|m| m[&eu].limpar_historico()) {
+        Ok(()) if h.contains_key("x-garimpo") => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => Redirect::to("/historico").into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "erro ao guardar").into_response(),
     }
 }
@@ -1110,6 +1379,8 @@ fn teatro(t: &Textos) -> String {
         .replace("{ic_nao}", ICONE_NAO_GOSTEI)
         .replace("{ic_bloq}", ICONE_BLOQUEAR)
         .replace("{ic_abrir}", ICONE_ABRIR)
+        .replace("{ic_estrela}", ICONE_ESTRELA)
+        .replace("{tx_favoritar}", t.favoritar)
         .replace("{ic_fechar}", ICONE_FECHAR)
         .replace("{tx_fechar}", t.fechar)
         .replace("{tx_video}", t.video)
@@ -1131,6 +1402,7 @@ const TEATRO: &str = r#"<div class="teatro" id="teatro" hidden role="dialog" ari
           <button class="pilula" data-acao="gostei" aria-pressed="false">{ic_gostei}<span>{tx_gostei}</span></button>
           <button class="pilula" data-acao="nao" aria-pressed="false">{ic_nao}<span>{tx_nao}</span></button>
         </div>
+        <button class="pilula" data-acao="favoritar" aria-pressed="false">{ic_estrela}<span>{tx_favoritar}</span></button>
         <button class="pilula" data-acao="bloquear">{ic_bloq}<span>{tx_bloq}</span></button>
         <a class="pilula" id="t-abrir" target="_blank" rel="noopener">{ic_abrir}<span>{tx_abrir}</span></a>
       </div>
@@ -1153,6 +1425,11 @@ const ICONE_NAO_GOSTEI: &str = r#"<svg viewBox="0 0 24 24" width="20" height="20
 const ICONE_BLOQUEAR: &str = r#"<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6 6l12 12" stroke="currentColor" stroke-width="1.8"/></svg>"#;
 const ICONE_FECHAR: &str = r#"<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>"#;
 const ICONE_ABRIR: &str = r#"<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+
+const ICONE_INICIO: &str = r#"<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>"#;
+const ICONE_HISTORICO: &str = r#"<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4 4v4h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 8v4.5l3 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+const ICONE_ESTRELA: &str = r#"<svg class="estrela" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>"#;
+const ICONE_LIXEIRA: &str = r#"<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v5M14 11v5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 
 // ---------- formatos
 

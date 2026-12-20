@@ -446,3 +446,91 @@ body.sem-rolar { overflow: hidden; }
   font-size: 40px; font-weight: 700; color: #fff;
 }
 .pessoa:hover .rosto, .pessoa:focus-visible .rosto { outline: 3px solid var(--texto); outline-offset: 3px; }
+
+/* ---------- menu de navegação: à esquerda no computador, embaixo no celular */
+
+.casca { display: grid; grid-template-columns: 72px minmax(0, 1fr); }
+.conteudo { min-width: 0; }
+
+.guia {
+  position: sticky; top: var(--topo); z-index: 16;
+  align-self: start;
+  height: calc(100vh - var(--topo));
+  display: flex; flex-direction: column;
+  padding: 4px;
+  background: var(--fundo);
+}
+.guia-item {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 16px 0 14px;
+  border-radius: 10px;
+  font-size: 10px; line-height: 14px; text-align: center;
+}
+.guia-item svg { width: 24px; height: 24px; }
+.guia-item:hover { background: var(--superficie-2); }
+.guia-item.ativo { background: var(--superficie-2); font-weight: 600; }
+.guia-item:focus-visible { outline: 2px solid #3ea6ff; outline-offset: -2px; }
+
+/* ---------- continuar assistindo */
+
+.prateleira { padding: 12px 24px 0; max-width: 2200px; margin: 0 auto; }
+.prateleira h2 { font-size: 20px; line-height: 28px; margin: 0 0 12px; }
+.fileira {
+  display: grid; grid-auto-flow: column;
+  grid-auto-columns: calc((100% - 3 * 16px) / 4);
+  gap: 16px;
+  overflow-x: auto; scroll-snap-type: x mandatory;
+  scrollbar-width: thin;
+  /* espaço para o menu de três pontos abrir sem ser cortado */
+  padding-bottom: 40px;
+}
+.fileira .cartao { scroll-snap-align: start; }
+
+/* quanto do vídeo já foi visto */
+.barra {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.3);
+}
+.barra > span { display: block; height: 100%; background: var(--ouro); }
+
+/* ---------- histórico, favoritos, vídeos com Gostei */
+
+.cabeca-pagina {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 20px 24px 8px; max-width: 2200px; margin: 0 auto;
+}
+.cabeca-pagina h1 { font-size: 28px; line-height: 36px; margin: 0; }
+.limpar { margin: 0; }
+
+.marcado .estrela path, [aria-pressed="true"] .estrela path { fill: currentColor; }
+.menu-lista button span { flex: 1; }
+
+@media (max-width: 1300px) {
+  .fileira { grid-auto-columns: calc((100% - 2 * 16px) / 3); }
+}
+@media (max-width: 1000px) {
+  .fileira { grid-auto-columns: calc((100% - 16px) / 2.2); }
+}
+
+@media (max-width: 640px) {
+  .casca { display: block; padding-bottom: calc(56px + env(safe-area-inset-bottom)); }
+  .guia {
+    position: fixed; left: 0; right: 0; bottom: 0; top: auto; z-index: 40;
+    height: calc(56px + env(safe-area-inset-bottom));
+    flex-direction: row;
+    padding: 0 0 env(safe-area-inset-bottom);
+    border-top: 1px solid var(--borda);
+  }
+  .guia-item { flex: 1; justify-content: center; gap: 2px; padding: 4px 0; border-radius: 0; color: var(--cinza); }
+  .guia-item:hover, .guia-item.ativo { background: none; }
+  .guia-item.ativo { color: var(--texto); font-weight: 700; }
+  .aviso { left: 12px; right: 12px; bottom: calc(72px + env(safe-area-inset-bottom)); }
+  .prateleira { padding: 8px 0 0; }
+  .prateleira h2 { padding: 0 12px; font-size: 18px; }
+  .fileira { grid-auto-columns: 80%; gap: 12px; padding: 0 12px 40px; scroll-padding: 0 12px; scrollbar-width: none; }
+  .fileira .capa { border-radius: var(--raio); }
+  .fileira .info { padding: 12px 0 0; }
+  .cabeca-pagina { padding: 16px 12px 8px; }
+  .cabeca-pagina h1 { font-size: 22px; line-height: 30px; }
+}

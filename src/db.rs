@@ -44,13 +44,19 @@ pub struct Cartao {
     pub views: u64,
     pub publicado: Option<String>,
     pub avatar: Option<String>,
+    /// Até que segundo a pessoa já assistiu (0 = nunca abriu).
+    pub visto: u64,
+    pub favorito: bool,
 }
 
-const SELECT_CARTAO: &str = "SELECT v.id,v.titulo,v.canal,v.canal_id,v.duracao,n.tema,n.nota,n.resumo,n.porque,v.idioma,o.gostou,v.views,v.publicado,p.avatar
+const SELECT_CARTAO: &str = "SELECT v.id,v.titulo,v.canal,v.canal_id,v.duracao,n.tema,n.nota,n.resumo,n.porque,v.idioma,o.gostou,v.views,v.publicado,p.avatar,
+       COALESCE(a.segundos,0), f.video_id IS NOT NULL
      FROM notas n JOIN videos v ON v.id=n.video_id
      LEFT JOIN opinioes o ON o.video_id=v.id
      LEFT JOIN canais c ON c.canal_id=v.canal_id
-     LEFT JOIN perfis p ON p.canal_id=v.canal_id";
+     LEFT JOIN perfis p ON p.canal_id=v.canal_id
+     LEFT JOIN assistidos a ON a.video_id=v.id
+     LEFT JOIN favoritos f ON f.video_id=v.id";
 
 fn ler_cartao(r: &rusqlite::Row) -> rusqlite::Result<Cartao> {
     Ok(Cartao {
@@ -68,6 +74,8 @@ fn ler_cartao(r: &rusqlite::Row) -> rusqlite::Result<Cartao> {
         views: r.get::<_, i64>(11)? as u64,
         publicado: r.get(12)?,
         avatar: r.get(13)?,
+        visto: r.get::<_, i64>(14)?.max(0) as u64,
+        favorito: r.get(15)?,
     })
 }
 
@@ -135,6 +143,17 @@ impl Banco {
                ficha TEXT PRIMARY KEY,
                pessoa TEXT NOT NULL,
                criada TEXT NOT NULL DEFAULT (datetime('now'))
+             );
+             CREATE TABLE IF NOT EXISTS assistidos (
+               video_id TEXT PRIMARY KEY,
+               segundos INTEGER NOT NULL,
+               duracao INTEGER NOT NULL,
+               em TEXT NOT NULL DEFAULT (datetime('now'))
+             );
+             CREATE INDEX IF NOT EXISTS assistidos_em ON assistidos(em);
+             CREATE TABLE IF NOT EXISTS favoritos (
+               video_id TEXT PRIMARY KEY,
+               em TEXT NOT NULL DEFAULT (datetime('now'))
              );",
         )?;
         let b = Self { con };
@@ -467,6 +486,75 @@ impl Banco {
         Ok(linhas.collect::<rusqlite::Result<_>>()?)
     }
 
+    // ---------- o que a pessoa assistiu e guardou (não muda o gosto da IA)
+
+    /// Guarda até onde a pessoa assistiu. `duracao` 0 mantém a que já estava.
+    pub fn marcar_assistido(&self, id: &str, segundos: u64, duracao: u64) -> Result<()> {
+        self.con.execute(
+            "INSERT INTO assistidos (video_id,segundos,duracao)
+             SELECT ?1,?2,COALESCE(NULLIF(?3,0),v.duracao) FROM videos v WHERE v.id=?1
+             ON CONFLICT(video_id) DO UPDATE SET
+               segundos=excluded.segundos,
+               duracao=CASE WHEN ?3>0 THEN ?3 ELSE duracao END,
+               em=datetime('now')",
+            params![id, segundos as i64, duracao as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Começados e não terminados (até 95%), do mais recente para o mais antigo.
+    /// Vale também para os que já ganharam Gostei; "Não gostei" sai.
+    pub fn continuar(&self, limite: usize) -> Result<Vec<Cartao>> {
+        self.lista_por(
+            "a.segundos >= 10 AND COALESCE(o.gostou,1)=1
+             AND a.segundos < 0.95 * (CASE WHEN a.duracao>0 THEN a.duracao ELSE v.duracao END)",
+            "a.em DESC",
+            limite,
+        )
+    }
+
+    pub fn historico(&self) -> Result<Vec<Cartao>> {
+        self.lista_por("a.video_id IS NOT NULL", "a.em DESC", 300)
+    }
+
+    pub fn favoritos(&self) -> Result<Vec<Cartao>> {
+        self.lista_por("f.video_id IS NOT NULL", "f.em DESC", 300)
+    }
+
+    pub fn curtidos(&self) -> Result<Vec<Cartao>> {
+        self.lista_por("o.gostou=1", "o.em DESC", 300)
+    }
+
+    /// Listas pessoais: não olham nota nem opinião, só tiram os canais bloqueados.
+    fn lista_por(&self, condicao: &str, ordem: &str, limite: usize) -> Result<Vec<Cartao>> {
+        let sql = format!("{SELECT_CARTAO} WHERE COALESCE(c.bloqueado,0)=0 AND {condicao} ORDER BY {ordem} LIMIT ?1");
+        let mut st = self.con.prepare(&sql)?;
+        let linhas = st.query_map([limite as i64], ler_cartao)?;
+        Ok(linhas.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn favoritar(&self, id: &str, sim: bool) -> Result<()> {
+        if sim {
+            self.con.execute(
+                "INSERT OR IGNORE INTO favoritos (video_id) SELECT id FROM videos WHERE id=?1",
+                [id],
+            )?;
+        } else {
+            self.con.execute("DELETE FROM favoritos WHERE video_id=?1", [id])?;
+        }
+        Ok(())
+    }
+
+    pub fn tirar_do_historico(&self, id: &str) -> Result<()> {
+        self.con.execute("DELETE FROM assistidos WHERE video_id=?1", [id])?;
+        Ok(())
+    }
+
+    pub fn limpar_historico(&self) -> Result<()> {
+        self.con.execute("DELETE FROM assistidos", [])?;
+        Ok(())
+    }
+
     /// Um vídeo julgado, pelo id (para a página do player).
     pub fn cartao(&self, id: &str) -> Result<Option<Cartao>> {
         Ok(self
@@ -486,5 +574,73 @@ impl Banco {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?)
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn banco_com(ids: &[&str]) -> Banco {
+        let dir = std::env::temp_dir().join(format!("garimpo-teste-{}-{}", std::process::id(), ids.join("")));
+        let _ = std::fs::remove_file(&dir);
+        let b = Banco::abrir(&dir).unwrap();
+        for id in ids {
+            b.guardar_video(&VideoNovo {
+                id: id.to_string(),
+                titulo: format!("Vídeo {id}"),
+                canal: "Canal".into(),
+                canal_id: "UC1".into(),
+                duracao: 1000,
+                views: 5000,
+                tema: "Motos".into(),
+                idioma: "pt".into(),
+                origem: "busca".into(),
+            })
+            .unwrap();
+            b.con
+                .execute(
+                    "INSERT INTO notas (video_id,nota,tema,resumo,porque,caca_clique,desgraca,conselho_vazio,propaganda,tinha_legenda,modelo,custo)
+                     VALUES (?1,8,'Motos','r','p',0,0,0,0,1,'m',0)",
+                    [id],
+                )
+                .unwrap();
+        }
+        b
+    }
+
+    #[test]
+    fn continuar_assistindo() {
+        let b = banco_com(&["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc", "ddddddddddd"]);
+        b.marcar_assistido("aaaaaaaaaaa", 300, 0).unwrap();
+        b.marcar_assistido("bbbbbbbbbbb", 990, 1000).unwrap(); // quase no fim: terminou
+        b.marcar_assistido("ccccccccccc", 200, 0).unwrap();
+        b.marcar_assistido("zzzzzzzzzzz", 50, 0).unwrap(); // vídeo que não existe: ignora
+        b.opinar("aaaaaaaaaaa", true).unwrap(); // Gostei no meio do vídeo continua aparecendo
+        b.opinar("ccccccccccc", false).unwrap(); // Não gostei sai
+        let ids: Vec<_> = b.continuar(10).unwrap().into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, vec!["aaaaaaaaaaa"]);
+        assert_eq!(b.cartao("aaaaaaaaaaa").unwrap().unwrap().visto, 300);
+        assert_eq!(b.historico().unwrap().len(), 3);
+        b.tirar_do_historico("aaaaaaaaaaa").unwrap();
+        assert!(b.continuar(10).unwrap().is_empty());
+        b.limpar_historico().unwrap();
+        assert!(b.historico().unwrap().is_empty());
+    }
+
+    #[test]
+    fn favoritos_e_gostei() {
+        let b = banco_com(&["eeeeeeeeeee", "fffffffffff"]);
+        b.favoritar("eeeeeeeeeee", true).unwrap();
+        b.favoritar("eeeeeeeeeee", true).unwrap();
+        assert!(b.cartao("eeeeeeeeeee").unwrap().unwrap().favorito);
+        assert_eq!(b.favoritos().unwrap().len(), 1);
+        b.favoritar("eeeeeeeeeee", false).unwrap();
+        assert!(b.favoritos().unwrap().is_empty());
+        b.opinar("fffffffffff", true).unwrap();
+        assert_eq!(b.curtidos().unwrap()[0].id, "fffffffffff");
+        // Favoritar não mexe na opinião (o gosto da IA continua igual).
+        b.favoritar("fffffffffff", true).unwrap();
+        assert_eq!(b.cartao("fffffffffff").unwrap().unwrap().opiniao, Some(1));
     }
 }

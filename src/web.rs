@@ -643,9 +643,10 @@ fn cartao_lateral(c: &Cartao, l: &str) -> String {
 }
 
 /// Foto do canal, ou a inicial num círculo colorido se não houver foto.
+/// Sem "referrer": o servidor de fotos do Google recusa (erro 429) quando vem de outro site.
 fn avatar(c: &Cartao, classe: &str) -> String {
     match &c.avatar {
-        Some(url) => format!(r#"<img class="{classe}" src="{}" alt="" loading="lazy">"#, esc(url)),
+        Some(url) => format!(r#"<img class="{classe}" src="{}" alt="" loading="lazy" referrerpolicy="no-referrer">"#, esc(url)),
         None => {
             let inicial = c.canal.trim().chars().next().unwrap_or('?').to_uppercase().to_string();
             let tom = c.canal_id.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) % 360;

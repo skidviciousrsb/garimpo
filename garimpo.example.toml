@@ -1,0 +1,47 @@
+# Garimpo settings. Copy to garimpo.toml and adjust.
+# Topics, video languages and the interface language are picked on the first screen
+# (and later under Settings, the gear icon). What you pick there wins over this file.
+
+[geral]
+banco = "garimpo.db"
+yt_dlp = "yt-dlp"
+resultados_por_busca = 12   # results read from each search
+videos_por_canal = 4        # recent videos read from each liked channel
+periodo = "mes"             # "semana" (week) or "mes" (month)
+julgar_por_rodada = 60      # most videos the AI scores per round
+lingua = "en"               # interface and summary language: "en" or "pt"
+
+[ia]
+# Any AI: anthropic, openai, gemini, deepseek, qwen, kimi, glm, mistral, groq, grok,
+# openrouter, together, perplexity, ollama, lmstudio or compativel (see the README).
+# The key goes in ~/.config/garimpo/chave.env, never here.
+provedor = "anthropic"
+modelo = "claude-haiku-5-5"
+# url = "http://localhost:8000/v1"   # only for "compativel" or to change the address
+teto_mensal_usd = 3.0       # monthly cap: when reached, judging stops until next month
+preco_entrada = 0.10        # US$ per million input tokens
+preco_saida = 0.50          # US$ per million output tokens
+nota_minima = 7             # only videos scoring 7 or more show up
+palavras_da_legenda = 2500  # how much of the transcript the AI reads
+gosto = """
+I like people who know their subject and show it in practice.
+No tragedy, drama, life coaches or videos that only exist to sell something.
+"""
+
+[filtro]
+duracao_minima = 300        # seconds; drops Shorts and shallow videos
+duracao_maxima = 10800
+idiomas = ["en"]            # video languages (can be changed on the page)
+mediana_minima_canal = 100  # channels almost nobody watches get at most a 6 (0 turns it off)
+titulo_proibido = [
+  "you won't believe", "shocking", "gone wrong", "exposed", "the truth about",
+  "você não vai acreditar", "ninguém te conta", "chocante", "urgente",
+]
+
+[web]
+endereco = "127.0.0.1:8470"
+
+# You can also write topics here:
+# [[tema]]
+# nome = "Chess"
+# buscas.en = ["chess game analysis", "chess history"]

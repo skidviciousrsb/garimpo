@@ -1,28 +1,44 @@
 # Garimpo
 
-**O YouTube só com o que vale a pena.**
+**YouTube, but only what is worth your time.**
 
-O Garimpo procura vídeos novos sobre os temas de que você gosta, inclusive de criadores que você ainda não conhece. Uma IA lê a legenda de cada vídeo e dá uma nota de 0 a 10. Caça-clique, desgraça, propaganda, conselho vazio e vídeos de fábrica feitos por IA ficam de fora. O que sobra aparece numa tela no estilo das plataformas de vídeo, sem recomendações, sem Shorts e sem a página inicial do YouTube.
+[Leia em português](README.pt-BR.md)
 
-Ele aprende com você. Quando você marca "Gostei" ou "Não gostei", a IA passa a usar esses exemplos. Os canais de que você gosta entram no seu acompanhamento, e os que você bloqueia somem para sempre.
+Garimpo looks for new videos on the topics you enjoy, including creators you have never heard of. An AI reads each video's transcript and gives it a score from 0 to 10. Clickbait, doom, disguised ads, empty advice and AI-generated content farms are left out. What remains shows up in a clean, YouTube-like page with no recommendations feed, no Shorts and no home page algorithm.
 
-> **English:** Garimpo finds YouTube videos worth your time. It searches your topics, has an AI read each video's transcript, drops clickbait, doom, ads, empty advice and AI-generated content farms, and shows the rest in a clean video page that learns from your likes. Self-hosted, written in Rust. Bring your own Anthropic API key or run a local model.
+It learns from you. When you press Like or Dislike, the AI uses those examples. Channels you like get followed, and channels you block are gone for good.
 
-## Como funciona
+![Home page with curated videos](docs/inicio.jpg)
 
-1. **Coleta** (grátis): busca vídeos recentes de cada tema, em cada idioma, e os vídeos novos dos canais de que você gostou.
-2. **Filtro rápido** (grátis): descarta Shorts, transmissões ao vivo, vídeos curtos demais, idiomas que você não quer, títulos gritando e palavras proibidas.
-3. **Juiz** (IA): lê título, descrição e legenda, olha o tamanho do canal, dá a nota, escreve um resumo curto em português e marca os selos de caça-clique, desgraça, conselho vazio e propaganda.
-4. **Tela**: mostra os vídeos com nota 7 ou mais. O vídeo toca direto do YouTube para o seu navegador, no modo sem cookies e sem sugestões no fim. Temas, busca e opiniões respondem na hora.
+| First screen: pick topics and languages | Video page (Portuguese interface) |
+|---|---|
+| ![First screen](docs/primeira-tela.jpg) | ![Video page](docs/video.jpg) |
 
-## O que precisa
+<p align="center"><img src="docs/celular.jpg" width="300" alt="Phone view"></p>
 
-- [Rust](https://rustup.rs) 1.94 ou mais novo, para compilar
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp), para buscar vídeos e legendas (não precisa de chave do Google)
-- [deno](https://deno.com), recomendado pelo yt-dlp para ler o YouTube sem falhas
-- Uma IA: a sua chave da Anthropic **ou** um modelo rodando no seu computador (veja abaixo)
+## No YouTube account needed
 
-## Instalar
+You **don't need a YouTube or Google account**, and you don't need to sign in anywhere. Garimpo reads public search results and transcripts with [yt-dlp](https://github.com/yt-dlp/yt-dlp), and videos play in YouTube's privacy-enhanced player (`youtube-nocookie.com`). Nothing is tied to an account, so your YouTube history and recommendations are not touched.
+
+Run it on a computer with a home internet connection. YouTube often blocks data-center servers (cloud VPS) with a "sign in to confirm you're not a bot" message; home connections work fine.
+
+## How it works
+
+1. **Collect** (free): searches recent videos for each topic in each language you picked, plus new videos from channels you liked.
+2. **Quick filter** (free): drops Shorts, live streams, very short videos, languages you don't want, all-caps titles and banned words.
+3. **Judge** (AI): reads the title, description and transcript, checks the channel size, gives a score, writes a short summary and flags clickbait, doom, empty advice and ads.
+4. **Page**: shows videos scoring 7 or more. The video streams straight from YouTube to your browser; topics, search and likes respond instantly.
+
+The interface comes in **English and Portuguese**. The AI writes its summaries in the language you choose.
+
+## What you need
+
+- [Rust](https://rustup.rs) 1.94 or newer, to build
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp), to search videos and transcripts (no Google API key)
+- [deno](https://deno.com), recommended by yt-dlp to read YouTube reliably
+- An AI: your own API key from any provider below, **or** a model running on your computer
+
+## Install
 
 ```bash
 git clone https://github.com/skidviciousrsb/garimpo.git
@@ -30,43 +46,79 @@ cd garimpo
 cargo build --release
 mkdir -p ~/.local/bin ~/.config/garimpo
 cp target/release/garimpo ~/.local/bin/
-cp garimpo.exemplo.toml ~/.config/garimpo/garimpo.toml
+cp garimpo.example.toml ~/.config/garimpo/garimpo.toml
 ```
 
-Depois abra `~/.config/garimpo/garimpo.toml` e ajuste os temas, as buscas e o seu gosto.
+Pick your AI provider and model in `~/.config/garimpo/garimpo.toml` and save your key (next section). Then start the page:
 
-## Sua chave da IA
+```bash
+cd ~/.config/garimpo
+set -a; . ./chave.env; set +a
+garimpo -c garimpo.toml serve
+```
 
-O Garimpo não vem com chave nenhuma. Cada pessoa usa a sua, e o gasto fica na sua conta.
+Open http://127.0.0.1:8470. The **first screen asks what you enjoy**: interface language, topics (21 ready-made ones, or write your own) and video languages. Press Start and Garimpo begins searching right away; the first videos show up within a few minutes. You can change everything later with the gear icon (Settings).
 
-### Opção 1: Anthropic (recomendada)
+## Your AI key
 
-1. Entre em [platform.claude.com](https://platform.claude.com) e crie uma conta (é separada da assinatura do Claude.ai).
-2. Em **Billing**, coloque crédito. Uns poucos dólares duram meses: avaliar 100 vídeos com o Claude Haiku 5.5 custa menos de 10 centavos de dólar.
-3. Em **API keys** ([platform.claude.com/keys/api-keys](https://platform.claude.com/keys/api-keys)), clique em **Create key**, dê um nome (por exemplo `garimpo`) e copie a chave. Ela começa com `sk-ant-` e só aparece uma vez.
-4. Guarde a chave num arquivo só seu, que nenhum outro usuário do computador consegue ler:
+Garimpo ships with no key. Everyone uses their own, and the cost goes to their own account. It works with any AI, Western or Chinese, as long as it speaks the standard chat API (almost all of them do).
 
-   ```bash
-   echo 'ANTHROPIC_API_KEY=sk-ant-COLE-AQUI' > ~/.config/garimpo/anthropic.env
-   chmod 600 ~/.config/garimpo/anthropic.env
-   ```
+### 1. Pick a provider
 
-5. Confira no `garimpo.toml`:
+| `provedor` | Provider | Key variable |
+|---|---|---|
+| `anthropic` | Anthropic (Claude) | `ANTHROPIC_API_KEY` |
+| `openai` | OpenAI (ChatGPT) | `OPENAI_API_KEY` |
+| `gemini` | Google Gemini | `GEMINI_API_KEY` |
+| `deepseek` | DeepSeek | `DEEPSEEK_API_KEY` |
+| `qwen` | Alibaba Qwen (DashScope) | `DASHSCOPE_API_KEY` |
+| `kimi` | Moonshot Kimi | `MOONSHOT_API_KEY` |
+| `glm` | Zhipu GLM (Z.ai) | `ZAI_API_KEY` |
+| `mistral` | Mistral | `MISTRAL_API_KEY` |
+| `groq` | Groq | `GROQ_API_KEY` |
+| `grok` | xAI Grok | `XAI_API_KEY` |
+| `openrouter` | OpenRouter (hundreds of models) | `OPENROUTER_API_KEY` |
+| `together` | Together AI | `TOGETHER_API_KEY` |
+| `perplexity` | Perplexity | `PERPLEXITY_API_KEY` |
+| `ollama` | Ollama, on your computer | none |
+| `lmstudio` | LM Studio, on your computer | none |
+| `compativel` | Any other compatible server (set `url`) | `IA_API_KEY` (optional) |
 
-   ```toml
-   [ia]
-   provedor = "anthropic"
-   modelo = "claude-haiku-5-5"
-   teto_mensal_usd = 3.0
-   ```
+Common names work too: `chatgpt`, `claude`, `google`, `zhipu`, `moonshot`, `xai`. To use a different variable name, set `chave_env = "MY_VARIABLE"` under `[ia]`.
 
-**Nunca** coloque a chave dentro do `garimpo.toml` nem envie para o GitHub. O arquivo `.gitignore` já ignora `*.env` e `garimpo.toml`.
+**Mainland China keys** only work on the China endpoints. Add `url` under `[ia]`:
 
-Dica: na página da Anthropic, em **Limits**, dá para pôr um limite de gasto na própria conta, além do teto do Garimpo.
+- Qwen: `url = "https://dashscope.aliyuncs.com/compatible-mode/v1"`
+- Kimi: `url = "https://api.moonshot.cn/v1"`
+- GLM: `url = "https://open.bigmodel.cn/api/paas/v4"`
 
-### Opção 2: modelo no seu computador (sem custo)
+### 2. Create the key
 
-Qualquer servidor compatível com a API da OpenAI funciona, como [Ollama](https://ollama.com) ou llama.cpp. Exemplo com o Ollama:
+Sign up on your provider's developer site, add some credit and create an API key. A few dollars last for months: judging 100 videos with a small model costs well under 10 cents.
+
+### 3. Save the key in a private file
+
+```bash
+echo 'DEEPSEEK_API_KEY=paste-your-key-here' > ~/.config/garimpo/chave.env
+chmod 600 ~/.config/garimpo/chave.env
+```
+
+Use the variable name from the table. **Never** put the key inside `garimpo.toml` or push it to GitHub; `.gitignore` already ignores `*.env` and `garimpo.toml`.
+
+### 4. Set the model and its price
+
+```toml
+[ia]
+provedor = "deepseek"
+modelo = "deepseek-chat"   # the model name exactly as your provider lists it
+teto_mensal_usd = 3.0      # monthly spending cap, in US$
+preco_entrada = 0.30       # example: US$ per million input tokens (see the provider's pricing page)
+preco_saida = 1.20         # example: US$ per million output tokens
+```
+
+Fill in the real prices: that is how Garimpo keeps track of the monthly cap. Small, cheap models are enough for this job. The example file uses Anthropic's `claude-haiku-5-5` (US$ 0.10 / 0.50).
+
+### Free option: a model on your computer
 
 ```bash
 ollama pull qwen3:8b
@@ -74,47 +126,42 @@ ollama pull qwen3:8b
 
 ```toml
 [ia]
-provedor = "openai"
+provedor = "ollama"
 modelo = "qwen3:8b"
-url = "http://localhost:11434/v1"
-preco_entrada = 0
-preco_saida = 0
 ```
 
-Modelos pequenos julgam pior que o Claude. Se o servidor pedir chave, coloque `OPENAI_API_KEY=...` no mesmo `anthropic.env`.
+Small local models judge worse than the big ones, but cost nothing.
 
-## Usar
-
-Para comandos na mão, carregue a chave antes:
+## Usage
 
 ```bash
-set -a; . ~/.config/garimpo/anthropic.env; set +a
-garimpo -c ~/.config/garimpo/garimpo.toml rodar     # busca vídeos novos e a IA dá as notas
-garimpo -c ~/.config/garimpo/garimpo.toml servir    # abre a tela em http://127.0.0.1:8470
+set -a; . ~/.config/garimpo/chave.env; set +a
+garimpo -c ~/.config/garimpo/garimpo.toml run     # find new videos and score them
+garimpo -c ~/.config/garimpo/garimpo.toml serve   # open the page at http://127.0.0.1:8470
 ```
 
-Outros comandos: `coletar` (só busca, grátis), `julgar` (só dá as notas), `lista` (mostra no terminal) e `atualizar-canais` (busca a foto dos canais).
+Other commands: `coletar` (collect only, free), `julgar` (score only), `lista` (print in the terminal) and `atualizar-canais` (fetch channel pictures).
 
-### Rodar sozinho
+### Run on its own
 
-Em `deploy/` há serviços do systemd: a tela fica sempre ligada e a rodada acontece a cada 6 horas, com prioridade mínima para não pesar no computador. Os serviços já leem a chave do `anthropic.env`.
+`deploy/` has systemd user services: the page stays on, and a round runs every 6 hours at the lowest priority, so it doesn't slow the computer down. Both read the key from `chave.env`.
 
 ```bash
 mkdir -p ~/.config/systemd/user
 cp deploy/* ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now garimpo-tela.service garimpo-rodada.timer
-loginctl enable-linger "$USER"   # continua rodando depois que você sai
+loginctl enable-linger "$USER"   # keep running after you log out
 ```
 
-### Ver no celular
+### On your phone
 
-A tela não tem senha, então **não a deixe aberta para a internet**. Use uma rede privada, como o [Tailscale](https://tailscale.com): troque `endereco` em `[web]` pelo IP do computador nessa rede (por exemplo `100.x.y.z:8470`). Se o navegador tiver VPN ligada, ela pode impedir o acesso à rede privada.
+The page has no password, so **don't expose it to the internet**. Use a private network such as [Tailscale](https://tailscale.com): set `endereco` under `[web]` to the computer's address on that network (for example `100.x.y.z:8470`). A VPN in the browser may block access to the private network.
 
-## Gasto
+## Cost
 
-O teto mensal (`teto_mensal_usd`) é obrigatório. Quando o gasto do mês chega nele, o Garimpo para de julgar até o mês virar. O gasto aparece no rodapé da tela. Na prática, cada vídeo avaliado custa menos de 1 décimo de centavo de dólar.
+The monthly cap (`teto_mensal_usd`) is always on. When the month's spending reaches it, Garimpo stops judging until the next month. The footer of the page shows what was spent. In practice each video costs less than a tenth of a US cent with a small model.
 
-## Licença
+## License
 
 MIT.

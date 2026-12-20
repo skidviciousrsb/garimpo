@@ -33,6 +33,8 @@
   const fonte = document.getElementById('dados');
   if (!fonte) return; // página do vídeo aberta direto: o resto não se aplica
   const dados = JSON.parse(fonte.textContent);
+  // Frases na língua da tela (vêm junto com a página).
+  const frases = JSON.parse(document.getElementById('frases')?.textContent || '{}');
   const grade = document.querySelector('.grade');
   const nada = document.getElementById('nada');
   const cartoes = () => [...grade.querySelectorAll('.cartao')];
@@ -45,7 +47,7 @@
     if (acao === 'bloquear') url = '/bloquear';
     else corpo.set('gostou', acao === 'gostei' ? '1' : '0');
     return fetch(url, { method: 'POST', body: corpo, headers: { 'X-Garimpo': '1' } }).catch(() => {
-      aviso('Sem conexão com o Garimpo. Tente de novo.');
+      aviso(frases.sem_conexao);
     });
   }
 
@@ -61,7 +63,7 @@
     if (acao === 'nao') tirar(grade.querySelector(`.cartao[data-id="${id}"]`));
     if (acao === 'bloquear' && info) {
       cartoes().filter((c) => c.dataset.canal === info.canal_id).forEach(tirar);
-      aviso(`Canal ${info.canal} bloqueado.`);
+      aviso(frases.canal_bloqueado.replace('{canal}', info.canal));
     }
   }
 
@@ -130,7 +132,7 @@
     $('t-tema').textContent = info.idioma ? `${info.tema} · ${info.idioma}` : info.tema;
     $('t-meta').textContent = info.meta;
     $('t-resumo').textContent = info.resumo;
-    $('t-porque').textContent = `Por que entrou: ${info.porque}`;
+    $('t-porque').textContent = `${frases.por_que} ${info.porque}`;
     $('t-abrir').href = `https://www.youtube.com/watch?v=${id}`;
     const foto = grade.querySelector(`.cartao[data-id="${id}"] .avatar`);
     $('t-avatar').replaceChildren(foto ? foto.cloneNode(true) : '');

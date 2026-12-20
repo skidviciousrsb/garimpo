@@ -126,6 +126,10 @@ impl Banco {
              CREATE TABLE IF NOT EXISTS gastos (
                mes TEXT PRIMARY KEY,
                usd REAL NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS ajustes (
+               chave TEXT PRIMARY KEY,
+               valor TEXT NOT NULL
              );",
         )?;
         let b = Self { con };
@@ -133,6 +137,49 @@ impl Banco {
         b.garantir_coluna("videos", "publicado", "TEXT")?;
         b.garantir_coluna("perfis", "avatar", "TEXT")?;
         Ok(b)
+    }
+
+    // ---------- escolhas feitas na tela (valem mais que o arquivo de configuração)
+
+    pub fn ajuste(&self, chave: &str) -> Result<Option<String>> {
+        Ok(self
+            .con
+            .query_row("SELECT valor FROM ajustes WHERE chave=?1", [chave], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn definir_ajuste(&self, chave: &str, valor: &str) -> Result<()> {
+        self.con.execute(
+            "INSERT INTO ajustes (chave,valor) VALUES (?1,?2) ON CONFLICT(chave) DO UPDATE SET valor=?2",
+            params![chave, valor],
+        )?;
+        Ok(())
+    }
+
+    /// Põe na configuração o que a pessoa escolheu na tela.
+    pub fn aplicar_ajustes(&self, cfg: &mut crate::config::Config) -> Result<()> {
+        if let Some(l) = self.ajuste("lingua")? {
+            cfg.geral.lingua = l;
+        }
+        if let Some(i) = self.ajuste("idiomas")? {
+            cfg.filtro.idiomas = i.split(',').filter(|x| !x.is_empty()).map(String::from).collect();
+        }
+        if let Some(g) = self.ajuste("gosto")? {
+            cfg.ia.gosto = g;
+        }
+        if let Some(t) = self.ajuste("temas")? {
+            if let Ok(temas) = serde_json::from_str(&t) {
+                cfg.temas = temas;
+            }
+        }
+        Ok(())
+    }
+
+    /// Troca o nome de um tema nos vídeos já guardados (por exemplo, ao mudar a língua da tela).
+    pub fn renomear_tema(&self, de: &str, para: &str) -> Result<()> {
+        self.con.execute("UPDATE notas SET tema=?2 WHERE tema=?1", params![de, para])?;
+        self.con.execute("UPDATE videos SET tema=?2 WHERE tema=?1", params![de, para])?;
+        Ok(())
     }
 
     fn garantir_coluna(&self, tabela: &str, coluna: &str, tipo: &str) -> Result<()> {

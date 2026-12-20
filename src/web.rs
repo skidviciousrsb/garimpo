@@ -1,8 +1,10 @@
 //! A tela: grade de vídeos aprovados, página do vídeo com player e próximos,
 //! e as opiniões (gostei, não gostei, nunca mais este canal).
 
-use crate::config::Config;
+use crate::catalogo::{self, ASSUNTOS};
+use crate::config::{Config, Tema};
 use crate::db::{Banco, Cartao};
+use crate::textos::{self, Textos, ha_quanto, nome_idioma, visualizacoes};
 use axum::{
     Form, Router,
     extract::{Path, Query, State},
@@ -14,17 +16,28 @@ use serde::Deserialize;
 use std::sync::{Arc, Mutex};
 
 struct Estado {
+    /// Configuração do arquivo; as escolhas feitas na tela vêm do banco a cada página.
     cfg: Config,
+    caminho_config: std::path::PathBuf,
     banco: Mutex<Banco>,
+}
+
+impl Estado {
+    fn cfg(&self) -> Config {
+        let mut c = self.cfg.clone();
+        let _ = self.banco.lock().unwrap().aplicar_ajustes(&mut c);
+        c
+    }
 }
 
 type Compartilhado = Arc<Estado>;
 
-pub async fn servir(cfg: Config, banco: Banco) -> anyhow::Result<()> {
+pub async fn servir(cfg: Config, banco: Banco, caminho_config: std::path::PathBuf) -> anyhow::Result<()> {
     let endereco = cfg.web.endereco.clone();
-    let estado = Arc::new(Estado { cfg, banco: Mutex::new(banco) });
+    let estado = Arc::new(Estado { cfg, caminho_config, banco: Mutex::new(banco) });
     let app = Router::new()
         .route("/", get(inicio))
+        .route("/ajustes", get(ajustes).post(salvar_ajustes))
         .route("/ver/{id}", get(ver))
         .route("/opiniao", post(opiniao))
         .route("/bloquear", post(bloquear))
@@ -49,12 +62,19 @@ struct Filtro {
 }
 
 async fn inicio(State(e): State<Compartilhado>, Query(f): Query<Filtro>) -> Response {
+    let cfg = e.cfg();
+    if cfg.temas.is_empty() {
+        // Primeira vez: antes de tudo, a pessoa escolhe os assuntos.
+        return Redirect::to("/ajustes").into_response();
+    }
+    let l = cfg.geral.lingua.as_str();
+    let t = textos::de(l);
     let tema = f.tema.filter(|t| !t.is_empty());
     let busca = f.q.map(|q| q.trim().to_string()).filter(|q| !q.is_empty());
     let (cartoes, gasto, (_, _, julgados, esperando)) = {
         let b = e.banco.lock().unwrap();
         match (
-            b.cartoes(e.cfg.ia.nota_minima, tema.as_deref(), false, busca.as_deref()),
+            b.cartoes(cfg.ia.nota_minima, tema.as_deref(), false, busca.as_deref()),
             b.gasto_do_mes(),
             b.resumo(),
         ) {
@@ -74,9 +94,9 @@ async fn inicio(State(e): State<Compartilhado>, Query(f): Query<Filtro>) -> Resp
             esc(nome)
         )
     };
-    chips.push_str(&chip("Tudo", "", tema.is_none()));
-    for t in &e.cfg.temas {
-        chips.push_str(&chip(&t.nome, &t.nome, tema.as_deref() == Some(t.nome.as_str())));
+    chips.push_str(&chip(t.tudo, "", tema.is_none()));
+    for x in &cfg.temas {
+        chips.push_str(&chip(&x.nome, &x.nome, tema.as_deref() == Some(x.nome.as_str())));
     }
 
     let volta = match (&tema, &busca) {
@@ -84,11 +104,23 @@ async fn inicio(State(e): State<Compartilhado>, Query(f): Query<Filtro>) -> Resp
         (None, Some(q)) => format!("/?q={}", urlencoding::encode(q)),
         _ => "/".to_string(),
     };
+    let procurando = crate::rodada_em_andamento(&cfg);
     let grade = if cartoes.is_empty() {
-        let texto = if busca.is_some() { "Nada encontrado com essa busca." } else { "Nada novo por aqui agora." };
+        let texto = if busca.is_some() {
+            t.nada_busca
+        } else if procurando {
+            t.procurando
+        } else {
+            t.nada_novo
+        };
         format!(r#"<p class="vazio">{texto}</p>"#)
     } else {
-        cartoes.iter().map(|c| cartao_grade(c, &volta)).collect::<Vec<_>>().join("\n")
+        cartoes.iter().map(|c| cartao_grade(c, &volta, l)).collect::<Vec<_>>().join("\n")
+    };
+    let faixa = if procurando && !cartoes.is_empty() {
+        format!(r#"<p class="faixa-aviso" role="status">{}</p>"#, t.procurando)
+    } else {
+        String::new()
     };
 
     // Os dados de cada vídeo vão junto com a página: abrir o vídeo, filtrar e opinar
@@ -103,13 +135,13 @@ async fn inicio(State(e): State<Compartilhado>, Query(f): Query<Filtro>) -> Resp
                     "canal": c.canal,
                     "canal_id": c.canal_id,
                     "tema": c.tema,
-                    "idioma": nome_idioma(&c.idioma).trim_start_matches(" · "),
+                    "idioma": nome_idioma(&c.idioma, l).trim_start_matches(" · "),
                     "meta": format!(
-                        "{}{} · {} · nota {} de 10",
-                        visualizacoes(c.views),
-                        c.publicado.as_deref().map(|p| format!(" · {}", ha_quanto(p))).unwrap_or_default(),
+                        "{}{} · {} · {}",
+                        visualizacoes(c.views, l),
+                        c.publicado.as_deref().map(|p| format!(" · {}", quando(p, l))).unwrap_or_default(),
                         duracao(c.duracao),
-                        c.nota
+                        t.nota.replace("{nota}", &c.nota.to_string())
                     ),
                     "resumo": c.resumo,
                     "porque": c.porque,
@@ -119,30 +151,50 @@ async fn inicio(State(e): State<Compartilhado>, Query(f): Query<Filtro>) -> Resp
         .collect();
     let json = serde_json::to_string(&dados).unwrap_or_else(|_| "{}".into()).replace("</", "<\\/");
 
+    // Frases que o app.js mostra, na língua da tela.
+    let frases = serde_json::json!({
+        "sem_conexao": t.sem_conexao,
+        "canal_bloqueado": t.canal_bloqueado,
+        "por_que": t.por_que,
+    })
+    .to_string()
+    .replace("</", "<\\/");
+    let rodape = t
+        .rodape
+        .replace("{julgados}", &julgados.to_string())
+        .replace("{fila}", &esperando.to_string())
+        .replace("{gasto}", &format!("{gasto:.2}"))
+        .replace("{teto}", &format!("{:.2}", cfg.ia.teto_mensal_usd));
+
     let corpo = format!(
         r#"{topo}
-<nav class="chips" aria-label="Temas">{chips}</nav>
+<nav class="chips" aria-label="{rotulo_temas}">{chips}</nav>
+{faixa}
 <main class="grade">{grade}</main>
-<p class="vazio" id="nada" hidden>Nada encontrado.</p>
-<footer class="rodape">{julgados} vídeos avaliados pela IA · {esperando} na fila · gasto do mês US$ {gasto:.2} de {teto:.2}</footer>
+<p class="vazio" id="nada" hidden>{nada}</p>
+<footer class="rodape">{rodape}</footer>
 {teatro}
-<script type="application/json" id="dados">{json}</script>"#,
-        topo = topo(busca.as_deref()),
-        teto = e.cfg.ia.teto_mensal_usd,
-        teatro = TEATRO.replace("{ic_gostei}", ICONE_GOSTEI).replace("{ic_nao}", ICONE_NAO_GOSTEI)
-            .replace("{ic_bloq}", ICONE_BLOQUEAR).replace("{ic_abrir}", ICONE_ABRIR).replace("{ic_fechar}", ICONE_FECHAR),
+<script type="application/json" id="dados">{json}</script>
+<script type="application/json" id="frases">{frases}</script>"#,
+        topo = topo(busca.as_deref(), t),
+        rotulo_temas = t.temas,
+        nada = t.nada,
+        teatro = teatro(t),
     );
-    Html(pagina("Garimpo", &corpo)).into_response()
+    Html(pagina("Garimpo", &corpo, t)).into_response()
 }
 
 async fn ver(State(e): State<Compartilhado>, Path(id): Path<String>) -> Response {
     if !id_valido(&id) {
         return (StatusCode::NOT_FOUND, "vídeo inválido").into_response();
     }
+    let cfg = e.cfg();
+    let l = cfg.geral.lingua.as_str();
+    let t = textos::de(l);
     let (cartao, proximos) = {
         let b = e.banco.lock().unwrap();
         let c = b.cartao(&id).ok().flatten();
-        let mut lista = b.cartoes(e.cfg.ia.nota_minima, None, false, None).unwrap_or_default();
+        let mut lista = b.cartoes(cfg.ia.nota_minima, None, false, None).unwrap_or_default();
         lista.retain(|x| x.id != id);
         // Primeiro os do mesmo tema, como uma fila "a seguir".
         if let Some(c) = &c {
@@ -157,7 +209,7 @@ async fn ver(State(e): State<Compartilhado>, Path(id): Path<String>) -> Response
     let aqui = format!("/ver/{}", c.id);
     let gostou = c.opiniao == Some(1);
     let nao_gostou = c.opiniao == Some(0);
-    let proximos_html = proximos.iter().map(cartao_lateral).collect::<Vec<_>>().join("\n");
+    let proximos_html = proximos.iter().map(|x| cartao_lateral(x, l)).collect::<Vec<_>>().join("\n");
 
     // youtube-nocookie e rel=0: sem sugestões de outros canais no fim do vídeo.
     let corpo = format!(
@@ -170,31 +222,38 @@ async fn ver(State(e): State<Compartilhado>, Path(id): Path<String>) -> Response
       <div class="canal">{avatar}<div><div class="nome-canal">{canal}</div><div class="cinza">{tema}{idioma}</div></div></div>
       <div class="acoes">
         <div class="par">
-          <form class="no-lugar" data-acao="gostei" method="post" action="/opiniao"><input type="hidden" name="id" value="{id}"><input type="hidden" name="gostou" value="1"><input type="hidden" name="volta" value="{aqui}"><button class="pilula{g1}" aria-pressed="{g1b}">{ic_gostei}<span>Gostei</span></button></form>
-          <form class="no-lugar" data-acao="nao" method="post" action="/opiniao"><input type="hidden" name="id" value="{id}"><input type="hidden" name="gostou" value="0"><input type="hidden" name="volta" value="{aqui}"><button class="pilula{g0}" aria-pressed="{g0b}">{ic_nao}<span>Não gostei</span></button></form>
+          <form class="no-lugar" data-acao="gostei" method="post" action="/opiniao"><input type="hidden" name="id" value="{id}"><input type="hidden" name="gostou" value="1"><input type="hidden" name="volta" value="{aqui}"><button class="pilula{g1}" aria-pressed="{g1b}">{ic_gostei}<span>{tx_gostei}</span></button></form>
+          <form class="no-lugar" data-acao="nao" method="post" action="/opiniao"><input type="hidden" name="id" value="{id}"><input type="hidden" name="gostou" value="0"><input type="hidden" name="volta" value="{aqui}"><button class="pilula{g0}" aria-pressed="{g0b}">{ic_nao}<span>{tx_nao}</span></button></form>
         </div>
-        <form class="no-lugar" data-acao="bloquear" method="post" action="/bloquear"><input type="hidden" name="id" value="{id}"><input type="hidden" name="volta" value="/"><button class="pilula">{ic_bloq}<span>Nunca mais este canal</span></button></form>
-        <a class="pilula" href="https://www.youtube.com/watch?v={id}" target="_blank" rel="noopener">{ic_abrir}<span>Abrir no YouTube</span></a>
+        <form class="no-lugar" data-acao="bloquear" method="post" action="/bloquear"><input type="hidden" name="id" value="{id}"><input type="hidden" name="volta" value="/"><button class="pilula">{ic_bloq}<span>{tx_bloq}</span></button></form>
+        <a class="pilula" href="https://www.youtube.com/watch?v={id}" target="_blank" rel="noopener">{ic_abrir}<span>{tx_abrir}</span></a>
       </div>
     </div>
     <div class="descricao">
-      <p class="linha-meta">{views}{quando} · {dur} · nota {nota} de 10</p>
+      <p class="linha-meta">{views}{quando} · {dur} · {nota}</p>
       <p>{resumo}</p>
-      <p class="cinza">Por que entrou: {porque}</p>
+      <p class="cinza">{tx_porque} {porque}</p>
     </div>
   </section>
-  <aside class="lateral" aria-label="Próximos">
-    <h2 class="titulo-lateral">A seguir</h2>
+  <aside class="lateral" aria-label="{tx_proximos}">
+    <h2 class="titulo-lateral">{tx_seguir}</h2>
     {proximos_html}
   </aside>
 </main>"#,
-        topo = topo(None),
+        topo = topo(None, t),
+        tx_gostei = t.gostei,
+        tx_nao = t.nao_gostei,
+        tx_bloq = t.nunca_mais,
+        tx_abrir = t.abrir_youtube,
+        tx_porque = t.por_que,
+        tx_proximos = t.proximos,
+        tx_seguir = t.a_seguir,
         id = esc(&c.id),
         titulo = esc(&c.titulo),
         avatar = avatar(&c, "avatar grande"),
         canal = esc(&c.canal),
         tema = esc(&c.tema),
-        idioma = nome_idioma(&c.idioma),
+        idioma = nome_idioma(&c.idioma, l),
         aqui = esc(&aqui),
         g1 = if gostou { " marcado" } else { "" },
         g1b = gostou,
@@ -204,34 +263,40 @@ async fn ver(State(e): State<Compartilhado>, Path(id): Path<String>) -> Response
         ic_nao = ICONE_NAO_GOSTEI,
         ic_bloq = ICONE_BLOQUEAR,
         ic_abrir = ICONE_ABRIR,
-        views = visualizacoes(c.views),
-        quando = c.publicado.as_deref().map(|p| format!(" · {}", ha_quanto(p).replace(' ', "\u{a0}"))).unwrap_or_default(),
+        views = visualizacoes(c.views, l),
+        quando = c.publicado.as_deref().map(|p| format!(" · {}", quando(p, l).replace(' ', "\u{a0}"))).unwrap_or_default(),
         dur = duracao(c.duracao),
-        nota = c.nota,
+        nota = t.nota.replace("{nota}", &c.nota.to_string()),
         resumo = esc(&c.resumo),
         porque = esc(&c.porque),
     );
-    Html(pagina(&c.titulo, &corpo)).into_response()
+    Html(pagina(&c.titulo, &corpo, t)).into_response()
 }
 
 // ---------- pedaços da página
 
-fn topo(busca: Option<&str>) -> String {
+fn topo(busca: Option<&str>, t: &Textos) -> String {
     format!(
         r#"<header class="topo">
-  <a class="marca" href="/" aria-label="Garimpo, início"><img src="/marca.svg" alt="" width="28" height="28"><span>Garimpo</span></a>
+  <a class="marca" href="/" aria-label="{inicio}"><img src="/marca.svg" alt="" width="28" height="28"><span>Garimpo</span></a>
   <form class="busca" action="/" method="get" role="search">
-    <input type="search" name="q" value="{q}" placeholder="Pesquisar nos vídeos garimpados" aria-label="Pesquisar">
-    <button aria-label="Pesquisar">{lupa}</button>
+    <input type="search" name="q" value="{q}" placeholder="{dica}" aria-label="{pesquisar}">
+    <button aria-label="{pesquisar}">{lupa}</button>
   </form>
-  <div class="espaco"></div>
+  <div class="espaco"><a class="engrenagem" href="/ajustes" aria-label="{ajustes}" title="{ajustes}">{ic_ajustes}</a></div>
 </header>"#,
+        inicio = t.inicio,
+        dica = t.pesquisar_dica,
+        pesquisar = t.pesquisar,
+        ajustes = t.ajustes,
+        ic_ajustes = ICONE_AJUSTES,
         q = esc(busca.unwrap_or("")),
         lupa = ICONE_LUPA,
     )
 }
 
-fn cartao_grade(c: &Cartao, volta: &str) -> String {
+fn cartao_grade(c: &Cartao, volta: &str, l: &str) -> String {
+    let t = textos::de(l);
     format!(
         r#"<article class="cartao" data-id="{id}" data-tema="{tema}" data-canal="{canal_id}">
   <a class="capa abrir" href="/ver/{id}"><img src="https://i.ytimg.com/vi/{id}/mqdefault.jpg" alt="" loading="lazy"><span class="tempo">{dur}</span></a>
@@ -243,10 +308,10 @@ fn cartao_grade(c: &Cartao, volta: &str) -> String {
       <p class="cinza">{views}{quando}{idioma}</p>
     </div>
     <details class="menu">
-      <summary aria-label="Mais opções">{pontos}</summary>
+      <summary aria-label="{tx_mais}">{pontos}</summary>
       <div class="menu-lista">
-        <form class="rapido" data-acao="nao" method="post" action="/opiniao"><input type="hidden" name="id" value="{id}"><input type="hidden" name="gostou" value="0"><input type="hidden" name="volta" value="{volta}"><button>{ic_nao}Não tenho interesse</button></form>
-        <form class="rapido" data-acao="bloquear" method="post" action="/bloquear"><input type="hidden" name="id" value="{id}"><input type="hidden" name="volta" value="{volta}"><button>{ic_bloq}Nunca mais este canal</button></form>
+        <form class="rapido" data-acao="nao" method="post" action="/opiniao"><input type="hidden" name="id" value="{id}"><input type="hidden" name="gostou" value="0"><input type="hidden" name="volta" value="{volta}"><button>{ic_nao}{tx_sem}</button></form>
+        <form class="rapido" data-acao="bloquear" method="post" action="/bloquear"><input type="hidden" name="id" value="{id}"><input type="hidden" name="volta" value="{volta}"><button>{ic_bloq}{tx_bloq}</button></form>
       </div>
     </details>
   </div>
@@ -258,9 +323,12 @@ fn cartao_grade(c: &Cartao, volta: &str) -> String {
         canal = esc(&c.canal),
         canal_id = esc(&c.canal_id),
         tema = esc(&c.tema),
-        views = visualizacoes(c.views),
-        quando = c.publicado.as_deref().map(|p| format!(" · {}", ha_quanto(p).replace(' ', "\u{a0}"))).unwrap_or_default(),
-        idioma = nome_idioma(&c.idioma),
+        views = visualizacoes(c.views, l),
+        quando = c.publicado.as_deref().map(|p| format!(" · {}", quando(p, l).replace(' ', "\u{a0}"))).unwrap_or_default(),
+        idioma = nome_idioma(&c.idioma, l),
+        tx_mais = t.mais_opcoes,
+        tx_sem = t.sem_interesse,
+        tx_bloq = t.nunca_mais,
         pontos = ICONE_PONTOS,
         ic_nao = ICONE_NAO_GOSTEI,
         ic_bloq = ICONE_BLOQUEAR,
@@ -268,7 +336,7 @@ fn cartao_grade(c: &Cartao, volta: &str) -> String {
     )
 }
 
-fn cartao_lateral(c: &Cartao) -> String {
+fn cartao_lateral(c: &Cartao, l: &str) -> String {
     format!(
         r#"<a class="lado" href="/ver/{id}">
   <span class="capa-p"><img src="https://i.ytimg.com/vi/{id}/mqdefault.jpg" alt="" loading="lazy"><span class="tempo">{dur}</span></span>
@@ -278,8 +346,8 @@ fn cartao_lateral(c: &Cartao) -> String {
         dur = duracao_curta(c.duracao),
         titulo = esc(&c.titulo),
         canal = esc(&c.canal),
-        views = visualizacoes(c.views),
-        idioma = nome_idioma(&c.idioma),
+        views = visualizacoes(c.views, l),
+        idioma = nome_idioma(&c.idioma, l),
     )
 }
 
@@ -308,6 +376,9 @@ struct Opiniao {
 }
 
 async fn opiniao(State(e): State<Compartilhado>, h: HeaderMap, Form(o): Form<Opiniao>) -> Response {
+    if !mesma_origem(&h) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let r = e.banco.lock().unwrap().opinar(&o.id, o.gostou == 1);
     match r {
         Ok(()) if h.contains_key("x-garimpo") => StatusCode::NO_CONTENT.into_response(),
@@ -323,6 +394,9 @@ struct Bloqueio {
 }
 
 async fn bloquear(State(e): State<Compartilhado>, h: HeaderMap, Form(b): Form<Bloqueio>) -> Response {
+    if !mesma_origem(&h) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let r = {
         let banco = e.banco.lock().unwrap();
         banco.bloquear_canal(&b.id).and_then(|_| banco.opinar(&b.id, false))
@@ -344,6 +418,223 @@ fn volta_segura(v: Option<&str>) -> &str {
 
 fn id_valido(id: &str) -> bool {
     id.len() == 11 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+// ---------- primeira tela e ajustes: assuntos, idiomas, língua da tela
+
+#[derive(Deserialize)]
+struct PedidoAjustes {
+    lingua: Option<String>,
+    erro: Option<String>,
+}
+
+async fn ajustes(State(e): State<Compartilhado>, h: HeaderMap, Query(p): Query<PedidoAjustes>) -> Response {
+    let cfg = e.cfg();
+    let primeira_vez = cfg.temas.is_empty();
+    let salva = e.banco.lock().unwrap().ajuste("lingua").ok().flatten();
+    // Língua desta página: a que a pessoa tocou, a já escolhida, ou (na primeira vez) a do navegador.
+    let l = match p.lingua.as_deref() {
+        Some("en") => "en",
+        Some("pt") => "pt",
+        _ if salva.is_none() && primeira_vez => lingua_do_navegador(&h).unwrap_or(&cfg.geral.lingua),
+        _ => cfg.geral.lingua.as_str(),
+    };
+    let l = if l == "en" { "en" } else { "pt" };
+    let t = textos::de(l);
+
+    let escolhidos: Vec<&str> = cfg.temas.iter().filter_map(|x| catalogo::pelo_nome(&x.nome)).map(|a| a.id).collect();
+    let marcado = |sim: bool| if sim { " checked" } else { "" };
+    let mut lista = String::new();
+    for a in ASSUNTOS {
+        lista.push_str(&format!(
+            r#"<label class="opcao"><input type="checkbox" name="assunto" value="{id}"{m}><span>{nome}</span></label>"#,
+            id = a.id,
+            m = marcado(escolhidos.contains(&a.id)),
+            nome = esc(a.nome(l)),
+        ));
+    }
+    // Assuntos que a pessoa escreveu (não estão na lista pronta).
+    for x in cfg.temas.iter().filter(|x| catalogo::pelo_nome(&x.nome).is_none()) {
+        lista.push_str(&format!(
+            r#"<label class="opcao"><input type="checkbox" name="proprio" value="{n}" checked><span>{n}</span></label>"#,
+            n = esc(&x.nome),
+        ));
+    }
+    let idiomas = if cfg.filtro.idiomas.is_empty() { vec!["pt".to_string(), "en".to_string()] } else { cfg.filtro.idiomas.clone() };
+    let idioma = |codigo: &str, nome: &str| {
+        format!(
+            r#"<label class="opcao"><input type="checkbox" name="idioma" value="{codigo}"{m}><span>{nome}</span></label>"#,
+            m = marcado(idiomas.iter().any(|i| i == codigo)),
+        )
+    };
+    let lingua_link = |codigo: &str, nome: &str| {
+        format!(
+            r#"<a class="chip{a}" href="/ajustes?lingua={codigo}"{c}>{nome}</a>"#,
+            a = if l == codigo { " ativo" } else { "" },
+            c = if l == codigo { r#" aria-current="true""# } else { "" },
+        )
+    };
+    let erro = match p.erro.as_deref() {
+        Some("assunto") => format!(r#"<p class="erro" role="alert">{}</p>"#, t.falta_assunto),
+        Some("idioma") => format!(r#"<p class="erro" role="alert">{}</p>"#, t.falta_idioma),
+        _ => String::new(),
+    };
+    let (titulo, intro, botao) = if primeira_vez {
+        (t.boas_vindas, format!(r#"<p class="intro">{}</p><p class="cinza">{}</p>"#, t.boas_vindas_texto, t.sem_login), t.comecar)
+    } else {
+        (t.ajustes, String::new(), t.salvar)
+    };
+
+    let corpo = format!(
+        r#"{topo}
+<main class="ajustes">
+<h1>{titulo}</h1>
+{intro}
+{erro}
+<form method="post" action="/ajustes">
+  <input type="hidden" name="lingua" value="{l}">
+  <section>
+    <h2>{tx_lingua}</h2>
+    <div class="opcoes">{pt}{en}</div>
+  </section>
+  <section>
+    <h2>{tx_assuntos}</h2>
+    <p class="cinza">{tx_assuntos_dica}</p>
+    <div class="opcoes">{lista}</div>
+    <details class="outro">
+      <summary>{tx_outro}</summary>
+      <label class="campo"><span>{tx_outro_nome}</span><input name="outro_nome" maxlength="40"></label>
+      <label class="campo"><span>{tx_outro_palavras}</span><input name="outro_palavras" maxlength="300"></label>
+      <p class="cinza">{tx_outro_dica}</p>
+    </details>
+  </section>
+  <section>
+    <h2>{tx_idiomas}</h2>
+    <p class="cinza">{tx_idiomas_dica}</p>
+    <div class="opcoes">{i_pt}{i_en}</div>
+  </section>
+  <section>
+    <h2>{tx_gosto}</h2>
+    <p class="cinza">{tx_gosto_dica}</p>
+    <textarea name="gosto" rows="3" maxlength="1000">{gosto}</textarea>
+  </section>
+  <button class="botao" type="submit">{botao}</button>
+</form>
+</main>"#,
+        topo = if primeira_vez { topo_simples(t) } else { topo(None, t) },
+        tx_lingua = t.lingua_tela,
+        pt = lingua_link("pt", "Português"),
+        en = lingua_link("en", "English"),
+        tx_assuntos = t.assuntos,
+        tx_assuntos_dica = t.assuntos_dica,
+        tx_outro = t.outro_assunto,
+        tx_outro_nome = t.outro_nome,
+        tx_outro_palavras = t.outro_palavras,
+        tx_outro_dica = t.outro_dica,
+        tx_idiomas = t.idiomas_videos,
+        tx_idiomas_dica = t.idiomas_dica,
+        i_pt = idioma("pt", if l == "en" { "Portuguese" } else { "Português" }),
+        i_en = idioma("en", if l == "en" { "English" } else { "Inglês" }),
+        tx_gosto = t.gosto,
+        tx_gosto_dica = t.gosto_dica,
+        gosto = esc(cfg.ia.gosto.trim()),
+    );
+    Html(pagina(titulo, &corpo, t)).into_response()
+}
+
+async fn salvar_ajustes(State(e): State<Compartilhado>, h: HeaderMap, corpo: String) -> Response {
+    if !mesma_origem(&h) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let campos = ler_formulario(&corpo);
+    let valores = |nome: &str| campos.iter().filter(|(k, _)| k == nome).map(|(_, v)| v.trim().to_string()).collect::<Vec<_>>();
+    let um = |nome: &str| valores(nome).into_iter().next().unwrap_or_default();
+
+    let antes = e.cfg();
+    let lingua = if um("lingua") == "en" { "en" } else { "pt" };
+    let idiomas: Vec<String> = valores("idioma").into_iter().filter(|i| i == "pt" || i == "en").collect();
+    let mut temas: Vec<Tema> = Vec::new();
+    for id in valores("assunto") {
+        if let Some(a) = ASSUNTOS.iter().find(|a| a.id == id) {
+            let mut buscas = std::collections::BTreeMap::new();
+            buscas.insert("pt".to_string(), a.buscas_pt.iter().map(|x| x.to_string()).collect());
+            buscas.insert("en".to_string(), a.buscas_en.iter().map(|x| x.to_string()).collect());
+            temas.push(Tema { nome: a.nome(lingua).to_string(), buscas });
+        }
+    }
+    let proprios = valores("proprio");
+    for x in antes.temas.iter().filter(|x| catalogo::pelo_nome(&x.nome).is_none() && proprios.contains(&x.nome)) {
+        temas.push(x.clone());
+    }
+    let nome = um("outro_nome");
+    let palavras: Vec<String> = um("outro_palavras").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).take(6).collect();
+    if !nome.is_empty() && !palavras.is_empty() && !temas.iter().any(|x| x.nome.to_lowercase() == nome.to_lowercase()) {
+        let mut buscas = std::collections::BTreeMap::new();
+        buscas.insert("*".to_string(), palavras);
+        temas.push(Tema { nome: nome.chars().take(40).collect(), buscas });
+    }
+    if temas.is_empty() {
+        return Redirect::to(&format!("/ajustes?lingua={lingua}&erro=assunto")).into_response();
+    }
+    if idiomas.is_empty() {
+        return Redirect::to(&format!("/ajustes?lingua={lingua}&erro=idioma")).into_response();
+    }
+
+    let r = (|| -> anyhow::Result<()> {
+        let b = e.banco.lock().unwrap();
+        if lingua != antes.geral.lingua {
+            // Os vídeos já avaliados passam a mostrar o tema com o nome na língua nova.
+            for a in ASSUNTOS {
+                b.renomear_tema(a.nome(&antes.geral.lingua), a.nome(lingua))?;
+            }
+        }
+        b.definir_ajuste("lingua", lingua)?;
+        b.definir_ajuste("idiomas", &idiomas.join(","))?;
+        b.definir_ajuste("gosto", um("gosto").chars().take(1000).collect::<String>().as_str())?;
+        b.definir_ajuste("temas", &serde_json::to_string(&temas)?)?;
+        Ok(())
+    })();
+    if r.is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "erro ao guardar").into_response();
+    }
+    // Assunto ou idioma novo: já começa a procurar, sem esperar a próxima rodada.
+    let novos = temas.iter().any(|x| !antes.temas.contains(x)) || idiomas.iter().any(|i| !antes.filtro.idiomas.contains(i));
+    if novos {
+        crate::comecar_rodada(&e.caminho_config);
+    }
+    Redirect::to("/").into_response()
+}
+
+/// Lê o corpo de um formulário (aceita o mesmo nome várias vezes, como nas caixas de marcar).
+fn ler_formulario(corpo: &str) -> Vec<(String, String)> {
+    let dec = |x: &str| urlencoding::decode(&x.replace('+', " ")).map(|c| c.into_owned()).unwrap_or_default();
+    corpo
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            (dec(k), dec(v))
+        })
+        .collect()
+}
+
+fn lingua_do_navegador(h: &HeaderMap) -> Option<&'static str> {
+    let pedido = h.get(header::ACCEPT_LANGUAGE)?.to_str().ok()?.to_lowercase();
+    Some(if pedido.trim_start().starts_with("pt") { "pt" } else { "en" })
+}
+
+/// Recusa pedidos vindos de outro site (um link malicioso não consegue mudar nada aqui).
+fn mesma_origem(h: &HeaderMap) -> bool {
+    let Some(origem) = h.get(header::ORIGIN) else { return true };
+    let host = h.get(header::HOST).and_then(|x| x.to_str().ok()).unwrap_or("");
+    origem.to_str().ok().and_then(|o| o.split("://").nth(1)) == Some(host)
+}
+
+fn topo_simples(t: &Textos) -> String {
+    format!(
+        r#"<header class="topo"><span class="marca" aria-label="{inicio}"><img src="/marca.svg" alt="" width="28" height="28"><span>Garimpo</span></span></header>"#,
+        inicio = t.inicio
+    )
 }
 
 // ---------- arquivos fixos
@@ -374,10 +665,10 @@ async fn marca() -> impl IntoResponse {
 /// A marca: uma pepita facetada.
 const MARCA_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path fill="#f2c14e" d="M9 6h14l6 9-13 13L3 15z"/><path fill="#d79a1e" d="M3 15h26L16 28z"/><path fill="#ffe08a" d="M9 6l3 9h8l3-9z"/><path fill="#b97c0f" d="M12 15l4 13 4-13z"/></svg>"##;
 
-fn pagina(titulo: &str, corpo: &str) -> String {
+fn pagina(titulo: &str, corpo: &str, t: &Textos) -> String {
     format!(
         r##"<!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="{lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -394,6 +685,7 @@ fn pagina(titulo: &str, corpo: &str) -> String {
 <script src="/app.js?v={v_js:x}" defer></script>
 </body>
 </html>"##,
+        lang = t.html_lang,
         titulo = esc(titulo),
         v_css = versao(ESTILO),
         v_js = versao(APP_JS),
@@ -401,20 +693,35 @@ fn pagina(titulo: &str, corpo: &str) -> String {
 }
 
 /// O "cinema": o vídeo abre por cima da lista, sem carregar outra página.
+fn teatro(t: &Textos) -> String {
+    TEATRO
+        .replace("{ic_gostei}", ICONE_GOSTEI)
+        .replace("{ic_nao}", ICONE_NAO_GOSTEI)
+        .replace("{ic_bloq}", ICONE_BLOQUEAR)
+        .replace("{ic_abrir}", ICONE_ABRIR)
+        .replace("{ic_fechar}", ICONE_FECHAR)
+        .replace("{tx_fechar}", t.fechar)
+        .replace("{tx_video}", t.video)
+        .replace("{tx_gostei}", t.gostei)
+        .replace("{tx_nao}", t.nao_gostei)
+        .replace("{tx_bloq}", t.nunca_mais)
+        .replace("{tx_abrir}", t.abrir_youtube)
+}
+
 const TEATRO: &str = r#"<div class="teatro" id="teatro" hidden role="dialog" aria-modal="true" aria-labelledby="t-titulo">
   <div class="teatro-caixa">
-    <div class="teatro-topo"><button class="fechar" id="t-fechar" aria-label="Fechar">{ic_fechar}</button></div>
-    <div class="player"><iframe id="t-player" title="Vídeo" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe></div>
+    <div class="teatro-topo"><button class="fechar" id="t-fechar" aria-label="{tx_fechar}">{ic_fechar}</button></div>
+    <div class="player"><iframe id="t-player" title="{tx_video}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe></div>
     <h1 class="titulo-video" id="t-titulo"></h1>
     <div class="faixa">
       <div class="canal"><span id="t-avatar"></span><div><div class="nome-canal" id="t-canal"></div><div class="cinza" id="t-tema"></div></div></div>
       <div class="acoes">
         <div class="par">
-          <button class="pilula" data-acao="gostei" aria-pressed="false">{ic_gostei}<span>Gostei</span></button>
-          <button class="pilula" data-acao="nao" aria-pressed="false">{ic_nao}<span>Não gostei</span></button>
+          <button class="pilula" data-acao="gostei" aria-pressed="false">{ic_gostei}<span>{tx_gostei}</span></button>
+          <button class="pilula" data-acao="nao" aria-pressed="false">{ic_nao}<span>{tx_nao}</span></button>
         </div>
-        <button class="pilula" data-acao="bloquear">{ic_bloq}<span>Nunca mais este canal</span></button>
-        <a class="pilula" id="t-abrir" target="_blank" rel="noopener">{ic_abrir}<span>Abrir no YouTube</span></a>
+        <button class="pilula" data-acao="bloquear">{ic_bloq}<span>{tx_bloq}</span></button>
+        <a class="pilula" id="t-abrir" target="_blank" rel="noopener">{ic_abrir}<span>{tx_abrir}</span></a>
       </div>
     </div>
     <div class="descricao">
@@ -427,6 +734,7 @@ const TEATRO: &str = r#"<div class="teatro" id="teatro" hidden role="dialog" ari
 
 // ---------- ícones (traço simples, cor do texto)
 
+const ICONE_AJUSTES: &str = r#"<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>"#;
 const ICONE_LUPA: &str = r#"<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>"#;
 const ICONE_PONTOS: &str = r#"<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="5" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="19" r="1.8" fill="currentColor"/></svg>"#;
 const ICONE_GOSTEI: &str = r#"<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M7 21H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1h3m0 11V10m0 11h10.2a2 2 0 0 0 2-1.7l1.2-7A2 2 0 0 0 18.4 10H14V5.5A2.5 2.5 0 0 0 11.5 3L7 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>"#;
@@ -437,39 +745,8 @@ const ICONE_ABRIR: &str = r#"<svg viewBox="0 0 24 24" width="20" height="20" ari
 
 // ---------- formatos
 
-/// " · em inglês" para vídeos que não são em português.
-fn nome_idioma(codigo: &str) -> String {
-    let nome = match codigo {
-        "pt" | "?" | "" => return String::new(),
-        "en" => "inglês",
-        "es" => "espanhol",
-        "fr" => "francês",
-        "de" => "alemão",
-        "it" => "italiano",
-        "ja" => "japonês",
-        outro => return format!(" · idioma {}", esc(outro)),
-    };
-    // Espaço que não quebra: "em inglês" nunca fica partido em duas linhas.
-    format!(" · em\u{a0}{nome}")
-}
-
-fn visualizacoes(n: u64) -> String {
-    let numero = |x: f64| {
-        let s = if x >= 10.0 { format!("{x:.0}") } else { format!("{x:.1}") };
-        s.trim_end_matches(".0").replace('.', ",")
-    };
-    match n {
-        0 => "sem visualizações".into(),
-        1 => "1 visualização".into(),
-        n if n < 1_000 => format!("{n} visualizações"),
-        n if n < 1_000_000 => format!("{} mil visualizações", numero(n as f64 / 1_000.0)),
-        n if n < 1_000_000_000 => format!("{} mi de visualizações", numero(n as f64 / 1_000_000.0)),
-        n => format!("{} bi de visualizações", numero(n as f64 / 1_000_000_000.0)),
-    }
-}
-
-/// "há 3 dias", a partir da data AAAAMMDD do YouTube.
-fn ha_quanto(aaaammdd: &str) -> String {
+/// "há 3 dias" ou "3 days ago", a partir da data AAAAMMDD do YouTube.
+fn quando(aaaammdd: &str, lingua: &str) -> String {
     let (Ok(a), Ok(m), Ok(d)) = (
         aaaammdd.get(0..4).unwrap_or("").parse::<i64>(),
         aaaammdd.get(4..6).unwrap_or("").parse::<i64>(),
@@ -481,18 +758,7 @@ fn ha_quanto(aaaammdd: &str) -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|t| t.as_secs() as i64 / 86_400)
         .unwrap_or(0);
-    let dias = (hoje - dias_desde_1970(a, m, d)).max(0);
-    match dias {
-        0 => "hoje".into(),
-        1 => "ontem".into(),
-        d if d < 7 => format!("há {d} dias"),
-        d if d < 14 => "há 1 semana".into(),
-        d if d < 30 => format!("há {} semanas", d / 7),
-        d if d < 60 => "há 1 mês".into(),
-        d if d < 365 => format!("há {} meses", d / 30),
-        d if d < 730 => "há 1 ano".into(),
-        d => format!("há {} anos", d / 365),
-    }
+    ha_quanto((hoje - dias_desde_1970(a, m, d)).max(0), lingua)
 }
 
 /// Dias entre 1/1/1970 e a data (calendário civil).
@@ -522,7 +788,7 @@ fn duracao_curta(s: u64) -> String {
     }
 }
 
-fn esc(s: &str) -> String {
+pub fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -543,10 +809,10 @@ mod testes {
 
     #[test]
     fn numeros() {
-        assert_eq!(visualizacoes(950), "950 visualizações");
-        assert_eq!(visualizacoes(1_500), "1,5 mil visualizações");
-        assert_eq!(visualizacoes(256_000), "256 mil visualizações");
-        assert_eq!(visualizacoes(1_200_000), "1,2 mi de visualizações");
+        assert_eq!(visualizacoes(950, "pt"), "950 visualizações");
+        assert_eq!(visualizacoes(1_500, "pt"), "1,5 mil visualizações");
+        assert_eq!(visualizacoes(256_000, "pt"), "256 mil visualizações");
+        assert_eq!(visualizacoes(1_200_000, "pt"), "1,2 mi de visualizações");
         assert_eq!(duracao_curta(725), "12:05");
         assert_eq!(duracao_curta(3750), "1:02:30");
     }

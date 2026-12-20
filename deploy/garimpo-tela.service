@@ -6,6 +6,9 @@ StartLimitIntervalSec=0
 
 [Service]
 WorkingDirectory=%h/.config/garimpo
+# A chave da IA: a tela começa uma busca assim que a pessoa escolhe assuntos novos.
+EnvironmentFile=-%h/.config/garimpo/anthropic.env
+EnvironmentFile=-%h/.config/garimpo/chave.env
 ExecStart=%h/.local/bin/garimpo -c %h/.config/garimpo/garimpo.toml servir
 Restart=always
 RestartSec=15

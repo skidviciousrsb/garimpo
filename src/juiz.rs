@@ -292,10 +292,34 @@ fn instrucoes(cfg: &Config) -> String {
     } else {
         format!("\nGosto da pessoa, nas palavras dela:\n{}\n", cfg.ia.gosto.trim())
     };
+    let nomes: Vec<&str> = cfg
+        .filtro
+        .idiomas
+        .iter()
+        .map(|i| match i.as_str() {
+            "pt" => "português",
+            "en" => "inglês",
+            "es" => "espanhol",
+            "fr" => "francês",
+            "de" => "alemão",
+            "it" => "italiano",
+            "ja" => "japonês",
+            outro => outro,
+        })
+        .collect();
+    let idiomas = match nomes.as_slice() {
+        [] => "Ela assiste em qualquer idioma.".to_string(),
+        [um] => format!("Ela assiste em {um}."),
+        [resto @ .., ultimo] => format!(
+            "Ela assiste em {} e em {ultimo}.",
+            resto.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", em ")
+        ),
+    };
+    let escrita = if cfg.geral.lingua == "en" { "inglês (English)" } else { "português do Brasil" };
     format!(
         r#"Você é o curador do Garimpo. A pessoa está cansada do YouTube: caça-clique, desgraça, propaganda e vídeo de conselho fazem mal a ela. Ela quer ver só o que vale o tempo. Sua tarefa é ler os dados de UM vídeo e dar uma nota honesta.
 
-Temas que ela acompanha: {temas}. Ela assiste em português e em inglês.
+Temas que ela acompanha: {temas}. {idiomas}
 {gosto}
 Nota alta (8 a 10): substância de verdade. Quem fala sabe do assunto ou viveu aquilo. Teste real, viagem filmada com cuidado, explicação clara de ciência ou de como algo funciona, análise de filme com repertório, projeto feito à mão, documentário bem apurado. Criador pequeno com conteúdo excelente merece nota alta, mesmo com poucas visualizações.
 
@@ -316,8 +340,8 @@ Fábrica de vídeo: canal com poucos vídeos e quase ninguém assistindo (median
 Se a pessoa deixou exemplos do que gostou e do que não gostou, use-os para calibrar.
 
 tema: escolha exatamente um destes: {temas}, ou "Outro".
-resumo: uma ou duas frases curtas e simples em português do Brasil, dizendo o que a pessoa vai ver. Não diga o idioma do vídeo: a tela já mostra.
-porque: até 15 palavras, em português do Brasil."#,
+resumo: uma ou duas frases curtas e simples em {escrita}, dizendo o que a pessoa vai ver. Não diga o idioma do vídeo: a tela já mostra.
+porque: até 15 palavras, em {escrita}."#,
         temas = temas.join(", "),
     )
 }

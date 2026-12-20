@@ -10,12 +10,22 @@ pub async fn coletar(cfg: &Config, banco: &Banco, yt: &YouTube) -> Result<usize>
     let mut novos = 0;
     let mut erros = 0;
 
-    // 1. Buscas por tema, em cada idioma.
+    if cfg.temas.is_empty() {
+        eprintln!("nenhum tema escolhido: abra a tela e escolha os assuntos / no topics yet: open the page and pick some");
+    }
+    // 1. Buscas por tema, em cada idioma escolhido.
     for tema in &cfg.temas {
         for (idioma, buscas) in &tema.buscas {
+            // "*": assunto escrito pela pessoa, com palavras em qualquer idioma.
+            let livre = idioma == "*";
+            if !livre && !cfg.filtro.idiomas.is_empty() && !cfg.filtro.idiomas.contains(idioma) {
+                continue;
+            }
+            let lingua_busca = if livre { cfg.filtro.idiomas.first().unwrap_or(&cfg.geral.lingua) } else { idioma };
+            let idioma_video = if livre { "?" } else { idioma.as_str() };
             for texto in buscas {
-                match yt.buscar(texto, idioma, &cfg.geral.periodo, cfg.geral.resultados_por_busca).await {
-                    Ok(achados) => novos += guardar(cfg, banco, &achados, &tema.nome, idioma, "busca")?,
+                match yt.buscar(texto, lingua_busca, &cfg.geral.periodo, cfg.geral.resultados_por_busca).await {
+                    Ok(achados) => novos += guardar(cfg, banco, &achados, &tema.nome, idioma_video, "busca")?,
                     Err(e) => {
                         erros += 1;
                         eprintln!("busca \"{texto}\": {e}");

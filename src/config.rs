@@ -33,6 +33,9 @@ pub struct Geral {
     pub periodo: String,
     /// Quantos vídeos a IA julga, no máximo, por rodada.
     pub julgar_por_rodada: usize,
+    /// Língua da tela e dos resumos da IA: "pt" ou "en".
+    #[serde(alias = "idioma", alias = "language")]
+    pub lingua: String,
 }
 
 impl Default for Geral {
@@ -44,6 +47,7 @@ impl Default for Geral {
             videos_por_canal: 4,
             periodo: "mes".into(),
             julgar_por_rodada: 60,
+            lingua: "pt".into(),
         }
     }
 }
@@ -132,7 +136,7 @@ impl Default for Web {
     }
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, serde::Serialize, Clone, PartialEq)]
 pub struct Tema {
     pub nome: String,
     /// Buscas por idioma, por exemplo { pt = ["..."], en = ["..."] }.
@@ -145,9 +149,19 @@ impl Config {
             .with_context(|| format!("não consegui ler {}", caminho.display()))?;
         let cfg: Config = toml::from_str(&texto)
             .with_context(|| format!("erro no arquivo {}", caminho.display()))?;
-        if cfg.temas.is_empty() {
-            anyhow::bail!("nenhum [[tema]] no arquivo de configuração");
-        }
+        // Os temas podem vir daqui ([[tema]]) ou da primeira tela, guardados no banco.
         Ok(cfg)
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    #[test]
+    fn exemplos_abrem() {
+        for arquivo in ["garimpo.exemplo.toml", "garimpo.example.toml"] {
+            let cfg = super::Config::ler(std::path::Path::new(arquivo)).unwrap();
+            assert_eq!(cfg.ia.provedor, "anthropic");
+            assert!(cfg.temas.is_empty());
+        }
     }
 }

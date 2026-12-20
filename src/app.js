@@ -1,4 +1,5 @@
 // Garimpo: tudo o que dá para fazer na própria tela, sem esperar o servidor.
+// Clicar num vídeo abre a página dele (/ver/...), com a coluna "A seguir".
 // O vídeo toca direto do YouTube para o seu navegador; o servidor só recebe
 // as opiniões e o ponto em que você parou, em segundo plano.
 (() => {
@@ -22,6 +23,10 @@
       keepalive: true,
     });
   }
+
+  // Voltou do vídeo pelo botão "voltar": o navegador mostraria a página guardada,
+  // sem o vídeo novo em "Continuar assistindo". Recarrega para ficar em dia.
+  window.addEventListener('pageshow', (e) => { if (e.persisted && pagina !== 'ver') location.reload(); });
 
   // Fecha o menu de três pontos ao tocar fora dele.
   document.addEventListener('click', (e) => {
@@ -104,6 +109,7 @@
     if (info) { info.visto = s; if (v.dur) info.dur = Math.floor(v.dur); }
     desenharBarra(v.id, s, v.dur || info?.dur || 0);
     postar('/progresso', { id: v.id, s: String(s), d: String(Math.floor(v.dur || 0)) }).catch(() => {});
+    try { sessionStorage.setItem('garimpo:ultimo', JSON.stringify({ id: v.id, s, dur: Math.floor(v.dur || 0), t: Date.now() })); } catch {}
   }
 
   function parar() {
@@ -296,122 +302,22 @@
       window.scrollTo({ top: 0 });
     });
   });
+  // Voltou de um vídeo: o último ponto salvo pode chegar ao servidor um instante
+  // depois desta página. Se o vídeo ainda não aparece em "Continuar assistindo",
+  // recarrega uma vez.
+  if (listaCompleta) {
+    try {
+      const u = JSON.parse(sessionStorage.getItem('garimpo:ultimo') || 'null');
+      sessionStorage.removeItem('garimpo:ultimo');
+      const falta = u && Date.now() - u.t < 30000 && u.s >= 10 && (!u.dur || u.s < u.dur * 0.95)
+        && !document.querySelector(`#continuar .cartao[data-id="${CSS.escape(u.id)}"]`);
+      if (falta) setTimeout(() => location.reload(), 300);
+    } catch {}
+  }
   if (listaCompleta && campo) {
     campo.addEventListener('input', filtrar);
     campo.form.addEventListener('submit', (e) => { e.preventDefault(); filtrar(); campo.blur(); });
   }
-
-  // ---------- o vídeo, por cima da lista
-
-  const teatro = $('teatro');
-  const player = $('t-player');
-  let atual = null;
-
-  function abrir(id, empilhar = true) {
-    const info = dados[id];
-    if (!info) return false;
-    atual = id;
-    $('t-titulo').textContent = info.titulo;
-    $('t-canal').textContent = info.canal;
-    $('t-tema').textContent = info.idioma ? `${info.tema} · ${info.idioma}` : info.tema;
-    $('t-meta').textContent = info.meta;
-    $('t-resumo').textContent = info.resumo;
-    $('t-porque').textContent = `${frases.por_que} ${info.porque}`;
-    $('t-abrir').href = `https://www.youtube.com/watch?v=${id}`;
-    const foto = cartoesDe(id)[0]?.querySelector('.avatar');
-    $('t-avatar').replaceChildren(foto ? foto.cloneNode(true) : '');
-    $('t-avatar').firstChild?.classList?.add('grande');
-    // Botões mostram o que você já marcou neste vídeo.
-    teatro.querySelectorAll('[data-acao]').forEach((b) => {
-      const a = b.dataset.acao;
-      const marcado = (a === 'gostei' && info.opiniao === 1) || (a === 'nao' && info.opiniao === 0) || (a === 'favoritar' && !!info.favorito);
-      b.classList.toggle('marcado', marcado);
-      if (b.hasAttribute('aria-pressed')) b.setAttribute('aria-pressed', String(marcado));
-      if (a === 'favoritar') b.querySelector('span').textContent = marcado ? frases.favoritado : frases.favoritar;
-    });
-    tocar(player, id, info.visto || 0, info.dur || 0);
-    teatro.hidden = false;
-    document.body.classList.add('sem-rolar');
-    teatro.scrollTop = 0;
-    if (empilhar) history.pushState({ garimpo: id }, '', `/ver/${id}`);
-    $('t-fechar').focus({ preventScroll: true });
-    return true;
-  }
-
-  function fechar(voltar = true) {
-    if (!teatro || teatro.hidden) return;
-    parar();
-    player.src = 'about:blank';
-    teatro.hidden = true;
-    document.body.classList.remove('sem-rolar');
-    const id = atual;
-    atual = null;
-    if (voltar && history.state?.garimpo) history.back();
-    cartoesDe(id)[0]?.querySelector('a.abrir')?.focus({ preventScroll: true });
-  }
-
-  document.addEventListener('click', (e) => {
-    const link = e.target.closest('.cartao a.abrir');
-    if (!link || !teatro || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
-    const id = link.closest('.cartao')?.dataset.id;
-    if (id && abrir(id)) e.preventDefault();
-  });
-
-  if (!teatro) { filtrar(); return; }
-
-  $('t-fechar').addEventListener('click', () => fechar());
-  teatro.addEventListener('click', (e) => { if (e.target === teatro) fechar(); });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') fechar(); });
-  // Botão "voltar" do celular ou do navegador fecha o vídeo.
-  window.addEventListener('popstate', (e) => {
-    if (e.state?.garimpo) abrir(e.state.garimpo, false);
-    else fechar(false);
-  });
-
-  teatro.querySelectorAll('[data-acao]').forEach((b) => {
-    b.addEventListener('click', () => {
-      if (!atual) return;
-      const acao = b.dataset.acao;
-      const id = atual;
-      if (acao === 'gostei' || acao === 'nao') {
-        teatro.querySelectorAll('.par [data-acao]').forEach((x) => {
-          const marcado = x === b;
-          x.classList.toggle('marcado', marcado);
-          x.setAttribute('aria-pressed', String(marcado));
-        });
-        enviar(acao, id);
-        // Na página inicial, o vídeo sai da lista só quando a janela fechar,
-        // para não pular nada na tela. "Continuar assistindo" fica como está.
-        if (pagina === 'inicio') {
-          const cartao = grade.querySelector(`.cartao[data-id="${CSS.escape(id)}"]`);
-          if (cartao) cartao.dataset.sair = '1';
-        }
-        return;
-      }
-      if (acao === 'favoritar') {
-        const sim = !dados[id]?.favorito;
-        postar('/favorito', { id, sim: sim ? '1' : '0' }).then((r) => {
-          if (!r.ok) throw new Error();
-          marcarFavorito(id, sim);
-          b.classList.toggle('marcado', sim);
-          b.setAttribute('aria-pressed', String(sim));
-          b.querySelector('span').textContent = sim ? frases.favoritado : frases.favoritar;
-          const cartao = grade.querySelector(`.cartao[data-id="${CSS.escape(id)}"]`);
-          if (pagina === 'favoritos' && cartao) { if (sim) delete cartao.dataset.sair; else cartao.dataset.sair = '1'; }
-        }).catch(() => aviso(frases.sem_conexao));
-        return;
-      }
-      if (acao === 'bloquear') {
-        fechar();
-        aplicar('bloquear', id);
-      }
-    });
-  });
-
-  // Ao fechar a janela, tira da lista os vídeos que já receberam opinião.
-  new MutationObserver(() => {
-    if (teatro.hidden) cartoes().filter((c) => c.dataset.sair).forEach(tirar);
-  }).observe(teatro, { attributes: true, attributeFilter: ['hidden'] });
 
   filtrar();
 })();

@@ -239,14 +239,12 @@ async fn inicio(State(e): State<Compartilhado>, h: HeaderMap, Query(f): Query<Fi
 <footer class="rodape">{rodape}</footer>
 </div>
 </div>
-{teatro}
 <script type="application/json" id="dados">{json}</script>
 <script type="application/json" id="frases">{frases}</script>"#,
         topo = topo(busca.as_deref(), t, e.rotulo(&eu).as_deref()),
         guia = guia(Pagina::Inicio, t),
         rotulo_temas = t.temas,
         nada = t.nada,
-        teatro = teatro(t),
         frases = frases_json(t),
     );
     Html(pagina("Garimpo", &corpo, t)).into_response()
@@ -386,14 +384,12 @@ fn listagem(e: Compartilhado, h: HeaderMap, qual: Pagina) -> Response {
 <p class="vazio" id="nada"{nada_oculto}>{vazio}</p>
 </div>
 </div>
-{teatro}
 <script type="application/json" id="dados">{json}</script>
 <script type="application/json" id="frases">{frases}</script>"#,
         topo = topo(None, t, e.rotulo(&eu).as_deref()),
         nome = qual.nome(),
         guia = guia(qual, t),
         nada_oculto = if lista.is_empty() { "" } else { " hidden" },
-        teatro = teatro(t),
         json = dados_json(lista.iter(), l, t),
         frases = frases_json(t),
     );
@@ -1373,47 +1369,6 @@ fn pagina(titulo: &str, corpo: &str, t: &Textos) -> String {
 }
 
 /// O "cinema": o vídeo abre por cima da lista, sem carregar outra página.
-fn teatro(t: &Textos) -> String {
-    TEATRO
-        .replace("{ic_gostei}", ICONE_GOSTEI)
-        .replace("{ic_nao}", ICONE_NAO_GOSTEI)
-        .replace("{ic_bloq}", ICONE_BLOQUEAR)
-        .replace("{ic_abrir}", ICONE_ABRIR)
-        .replace("{ic_estrela}", ICONE_ESTRELA)
-        .replace("{tx_favoritar}", t.favoritar)
-        .replace("{ic_fechar}", ICONE_FECHAR)
-        .replace("{tx_fechar}", t.fechar)
-        .replace("{tx_video}", t.video)
-        .replace("{tx_gostei}", t.gostei)
-        .replace("{tx_nao}", t.nao_gostei)
-        .replace("{tx_bloq}", t.nunca_mais)
-        .replace("{tx_abrir}", t.abrir_youtube)
-}
-
-const TEATRO: &str = r#"<div class="teatro" id="teatro" hidden role="dialog" aria-modal="true" aria-labelledby="t-titulo">
-  <div class="teatro-caixa">
-    <div class="teatro-topo"><button class="fechar" id="t-fechar" aria-label="{tx_fechar}">{ic_fechar}</button></div>
-    <div class="player"><iframe id="t-player" title="{tx_video}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe></div>
-    <h1 class="titulo-video" id="t-titulo"></h1>
-    <div class="faixa">
-      <div class="canal"><span id="t-avatar"></span><div><div class="nome-canal" id="t-canal"></div><div class="cinza" id="t-tema"></div></div></div>
-      <div class="acoes">
-        <div class="par">
-          <button class="pilula" data-acao="gostei" aria-pressed="false">{ic_gostei}<span>{tx_gostei}</span></button>
-          <button class="pilula" data-acao="nao" aria-pressed="false">{ic_nao}<span>{tx_nao}</span></button>
-        </div>
-        <button class="pilula" data-acao="favoritar" aria-pressed="false">{ic_estrela}<span>{tx_favoritar}</span></button>
-        <button class="pilula" data-acao="bloquear">{ic_bloq}<span>{tx_bloq}</span></button>
-        <a class="pilula" id="t-abrir" target="_blank" rel="noopener">{ic_abrir}<span>{tx_abrir}</span></a>
-      </div>
-    </div>
-    <div class="descricao">
-      <p class="linha-meta" id="t-meta"></p>
-      <p id="t-resumo"></p>
-      <p class="cinza" id="t-porque"></p>
-    </div>
-  </div>
-</div>"#;
 
 // ---------- ícones (traço simples, cor do texto)
 
@@ -1423,7 +1378,6 @@ const ICONE_PONTOS: &str = r#"<svg viewBox="0 0 24 24" width="22" height="22" ar
 const ICONE_GOSTEI: &str = r#"<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M7 21H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1h3m0 11V10m0 11h10.2a2 2 0 0 0 2-1.7l1.2-7A2 2 0 0 0 18.4 10H14V5.5A2.5 2.5 0 0 0 11.5 3L7 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>"#;
 const ICONE_NAO_GOSTEI: &str = r#"<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M17 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-3m0-11v11m0-11H6.8a2 2 0 0 0-2 1.7l-1.2 7A2 2 0 0 0 5.6 14H10v4.5a2.5 2.5 0 0 0 2.5 2.5L17 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>"#;
 const ICONE_BLOQUEAR: &str = r#"<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6 6l12 12" stroke="currentColor" stroke-width="1.8"/></svg>"#;
-const ICONE_FECHAR: &str = r#"<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>"#;
 const ICONE_ABRIR: &str = r#"<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 
 const ICONE_INICIO: &str = r#"<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>"#;

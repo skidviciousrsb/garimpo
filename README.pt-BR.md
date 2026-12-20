@@ -156,9 +156,29 @@ systemctl --user enable --now garimpo-tela.service garimpo-rodada.timer
 loginctl enable-linger "$USER"   # continua rodando depois que você sai
 ```
 
-### Ver no celular
+## Perfis e senhas
 
-A tela não tem senha, então **não a deixe aberta para a internet**. Use uma rede privada, como o [Tailscale](https://tailscale.com): troque `endereco` em `[web]` pelo endereço do computador nessa rede (por exemplo `100.x.y.z:8470`). VPN ligada no navegador pode impedir o acesso à rede privada.
+Várias pessoas podem dividir um Garimpo. Cada perfil tem os próprios assuntos, idiomas, gosto, opiniões e canais bloqueados; o gasto com a IA é somado num teto só por mês.
+
+- **Criar perfil:** Ajustes (engrenagem) → Perfis → Novo perfil. Só o primeiro perfil pode criar.
+- **Quem está assistindo?** Com mais de um perfil, a tela pergunta quem está assistindo, uma vez em cada aparelho.
+- **Senha:** em Ajustes → Seu perfil, dê um nome e uma senha ao seu perfil. A partir daí o Garimpo pede nome e senha uma vez em cada aparelho e lembra por mais de um ano. O primeiro perfil também pode pôr a senha dos outros.
+- **Esqueceu?** No computador onde o Garimpo roda: `garimpo -c garimpo.toml senha "Nome"`. `garimpo perfis` mostra os perfis.
+
+Cinco senhas erradas seguidas travam aquele nome por 15 minutos.
+
+## Abrir de qualquer lugar
+
+Sem senha, mantenha a tela privada: use o [Tailscale](https://tailscale.com) e troque `endereco` em `[web]` pelo endereço do computador nessa rede (por exemplo `100.x.y.z:8470`). VPN ligada no navegador pode impedir o acesso à rede privada.
+
+Para abrir num domínio de verdade, de qualquer celular ou navegador, **ponha senha em todos os perfis antes**. Depois use um [túnel da Cloudflare](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) (grátis): funciona sem IP fixo e sem abrir porta no roteador.
+
+```bash
+cloudflared tunnel login
+cloudflared tunnel create garimpo
+cloudflared tunnel route dns garimpo garimpo.seu-dominio.com
+cloudflared tunnel run --url http://127.0.0.1:8470 garimpo
+```
 
 ## Gasto
 

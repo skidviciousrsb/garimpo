@@ -4,6 +4,7 @@
 use crate::catalogo::{self, ASSUNTOS};
 use crate::config::{Config, Tema};
 use crate::db::{Banco, Cartao};
+use crate::pessoas::{self, PRINCIPAL, Pessoa};
 use crate::textos::{self, Textos, ha_quanto, nome_idioma, visualizacoes};
 use axum::{
     Form, Router,
@@ -13,30 +14,99 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 struct Estado {
-    /// Configuração do arquivo; as escolhas feitas na tela vêm do banco a cada página.
+    /// Configuração do arquivo; as escolhas de cada perfil vêm do banco dele, a cada página.
     cfg: Config,
     caminho_config: std::path::PathBuf,
-    banco: Mutex<Banco>,
+    /// Bancos abertos, um por perfil.
+    bancos: Mutex<HashMap<String, Banco>>,
+    /// Senhas erradas por nome, para segurar quem tenta adivinhar.
+    falhas: Mutex<HashMap<String, (u32, Instant)>>,
 }
 
 impl Estado {
-    fn cfg(&self) -> Config {
-        let mut c = self.cfg.clone();
-        let _ = self.banco.lock().unwrap().aplicar_ajustes(&mut c);
-        c
+    /// Abre (se preciso) os bancos destes perfis e devolve todos, trancados para uso.
+    fn bancos(&self, ids: &[&str]) -> anyhow::Result<MutexGuard<'_, HashMap<String, Banco>>> {
+        let mut m = self.bancos.lock().unwrap();
+        for id in ids {
+            if !m.contains_key(*id) {
+                let b = Banco::abrir(&pessoas::caminho_banco(&self.cfg, id))?;
+                m.insert(id.to_string(), b);
+            }
+        }
+        Ok(m)
+    }
+
+    fn cfg(&self, id: &str) -> Config {
+        self.bancos(&[id])
+            .ok()
+            .and_then(|m| pessoas::cfg_do_perfil(&self.cfg, &m[id], id).ok())
+            .unwrap_or_else(|| self.cfg.clone())
+    }
+
+    fn pessoas(&self) -> Vec<Pessoa> {
+        self.bancos(&[PRINCIPAL]).ok().and_then(|m| pessoas::lista(&m[PRINCIPAL]).ok()).unwrap_or_default()
+    }
+
+    /// Perfil de quem está usando: pela ficha guardada no navegador. Com um perfil só e
+    /// sem senha, não precisa de ficha.
+    fn quem(&self, h: &HeaderMap) -> Option<String> {
+        let todas = self.pessoas();
+        if let Some(ficha) = cookie(h, COOKIE) {
+            let dono = self.bancos(&[PRINCIPAL]).ok().and_then(|m| m[PRINCIPAL].sessao(&ficha).ok().flatten());
+            if let Some(id) = dono.filter(|id| todas.iter().any(|p| &p.id == id)) {
+                return Some(id);
+            }
+        }
+        if !pessoas::protegido(&todas) && todas.len() == 1 {
+            return Some(PRINCIPAL.into());
+        }
+        None
+    }
+
+    /// Nome para o círculo da barra de cima, quando há mais de um perfil ou senha.
+    fn rotulo(&self, id: &str) -> Option<String> {
+        let todas = self.pessoas();
+        if todas.len() < 2 && !pessoas::protegido(&todas) {
+            return None;
+        }
+        todas.into_iter().find(|p| p.id == id).map(|p| p.nome)
     }
 }
 
 type Compartilhado = Arc<Estado>;
 
+const COOKIE: &str = "garimpo";
+
+/// Quem não entrou vai para a tela de entrada.
+macro_rules! quem {
+    ($e:expr, $h:expr) => {
+        match $e.quem(&$h) {
+            Some(id) => id,
+            None if $h.contains_key("x-garimpo") => return StatusCode::UNAUTHORIZED.into_response(),
+            None => return Redirect::to("/entrar").into_response(),
+        }
+    };
+}
+
 pub async fn servir(cfg: Config, banco: Banco, caminho_config: std::path::PathBuf) -> anyhow::Result<()> {
     let endereco = cfg.web.endereco.clone();
-    let estado = Arc::new(Estado { cfg, caminho_config, banco: Mutex::new(banco) });
+    let mut bancos = HashMap::new();
+    bancos.insert(PRINCIPAL.to_string(), banco);
+    let estado = Arc::new(Estado {
+        cfg,
+        caminho_config,
+        bancos: Mutex::new(bancos),
+        falhas: Mutex::new(HashMap::new()),
+    });
     let app = Router::new()
         .route("/", get(inicio))
+        .route("/entrar", get(entrar).post(fazer_entrada))
+        .route("/sair", post(sair))
         .route("/ajustes", get(ajustes).post(salvar_ajustes))
         .route("/ver/{id}", get(ver))
         .route("/opiniao", post(opiniao))
@@ -61,8 +131,9 @@ struct Filtro {
     q: Option<String>,
 }
 
-async fn inicio(State(e): State<Compartilhado>, Query(f): Query<Filtro>) -> Response {
-    let cfg = e.cfg();
+async fn inicio(State(e): State<Compartilhado>, h: HeaderMap, Query(f): Query<Filtro>) -> Response {
+    let eu = quem!(e, h);
+    let cfg = e.cfg(&eu);
     if cfg.temas.is_empty() {
         // Primeira vez: antes de tudo, a pessoa escolhe os assuntos.
         return Redirect::to("/ajustes").into_response();
@@ -72,10 +143,13 @@ async fn inicio(State(e): State<Compartilhado>, Query(f): Query<Filtro>) -> Resp
     let tema = f.tema.filter(|t| !t.is_empty());
     let busca = f.q.map(|q| q.trim().to_string()).filter(|q| !q.is_empty());
     let (cartoes, gasto, (_, _, julgados, esperando)) = {
-        let b = e.banco.lock().unwrap();
+        let Ok(m) = e.bancos(&[&eu, PRINCIPAL]) else {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "erro no banco").into_response();
+        };
+        let b = &m[&eu];
         match (
             b.cartoes(cfg.ia.nota_minima, tema.as_deref(), false, busca.as_deref()),
-            b.gasto_do_mes(),
+            m[PRINCIPAL].gasto_do_mes(),
             b.resumo(),
         ) {
             (Ok(c), Ok(g), Ok(r)) => (c, g, r),
@@ -104,7 +178,7 @@ async fn inicio(State(e): State<Compartilhado>, Query(f): Query<Filtro>) -> Resp
         (None, Some(q)) => format!("/?q={}", urlencoding::encode(q)),
         _ => "/".to_string(),
     };
-    let procurando = crate::rodada_em_andamento(&cfg);
+    let procurando = pessoas::rodada_em_andamento(&e.cfg, &eu);
     let grade = if cartoes.is_empty() {
         let texto = if busca.is_some() {
             t.nada_busca
@@ -176,7 +250,7 @@ async fn inicio(State(e): State<Compartilhado>, Query(f): Query<Filtro>) -> Resp
 {teatro}
 <script type="application/json" id="dados">{json}</script>
 <script type="application/json" id="frases">{frases}</script>"#,
-        topo = topo(busca.as_deref(), t),
+        topo = topo(busca.as_deref(), t, e.rotulo(&eu).as_deref()),
         rotulo_temas = t.temas,
         nada = t.nada,
         teatro = teatro(t),
@@ -184,15 +258,19 @@ async fn inicio(State(e): State<Compartilhado>, Query(f): Query<Filtro>) -> Resp
     Html(pagina("Garimpo", &corpo, t)).into_response()
 }
 
-async fn ver(State(e): State<Compartilhado>, Path(id): Path<String>) -> Response {
+async fn ver(State(e): State<Compartilhado>, h: HeaderMap, Path(id): Path<String>) -> Response {
+    let eu = quem!(e, h);
     if !id_valido(&id) {
         return (StatusCode::NOT_FOUND, "vídeo inválido").into_response();
     }
-    let cfg = e.cfg();
+    let cfg = e.cfg(&eu);
     let l = cfg.geral.lingua.as_str();
     let t = textos::de(l);
     let (cartao, proximos) = {
-        let b = e.banco.lock().unwrap();
+        let Ok(m) = e.bancos(&[&eu]) else {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "erro no banco").into_response();
+        };
+        let b = &m[&eu];
         let c = b.cartao(&id).ok().flatten();
         let mut lista = b.cartoes(cfg.ia.nota_minima, None, false, None).unwrap_or_default();
         lista.retain(|x| x.id != id);
@@ -240,7 +318,7 @@ async fn ver(State(e): State<Compartilhado>, Path(id): Path<String>) -> Response
     {proximos_html}
   </aside>
 </main>"#,
-        topo = topo(None, t),
+        topo = topo(None, t, e.rotulo(&eu).as_deref()),
         tx_gostei = t.gostei,
         tx_nao = t.nao_gostei,
         tx_bloq = t.nunca_mais,
@@ -275,7 +353,23 @@ async fn ver(State(e): State<Compartilhado>, Path(id): Path<String>) -> Response
 
 // ---------- pedaços da página
 
-fn topo(busca: Option<&str>, t: &Textos) -> String {
+fn topo(busca: Option<&str>, t: &Textos, perfil: Option<&str>) -> String {
+    // Círculo do perfil, com o menu de trocar de perfil ou sair.
+    let conta = match perfil {
+        None => String::new(),
+        Some(nome) => {
+            let inicial = nome.trim().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
+            let tom = nome.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) % 360;
+            format!(
+                r#"<details class="menu conta"><summary aria-label="{rotulo}" title="{nome}"><span class="avatar inicial" style="background:hsl({tom} 45% 38%)">{inicial}</span></summary>
+<div class="menu-lista"><p class="conta-nome">{nome}</p><form method="post" action="/sair"><button>{sair}</button></form></div></details>"#,
+                rotulo = t.trocar,
+                nome = esc(nome),
+                inicial = esc(&inicial),
+                sair = t.trocar,
+            )
+        }
+    };
     format!(
         r#"<header class="topo">
   <a class="marca" href="/" aria-label="{inicio}"><img src="/marca.svg" alt="" width="28" height="28"><span>Garimpo</span></a>
@@ -283,7 +377,7 @@ fn topo(busca: Option<&str>, t: &Textos) -> String {
     <input type="search" name="q" value="{q}" placeholder="{dica}" aria-label="{pesquisar}">
     <button aria-label="{pesquisar}">{lupa}</button>
   </form>
-  <div class="espaco"><a class="engrenagem" href="/ajustes" aria-label="{ajustes}" title="{ajustes}">{ic_ajustes}</a></div>
+  <div class="espaco"><a class="engrenagem" href="/ajustes" aria-label="{ajustes}" title="{ajustes}">{ic_ajustes}</a>{conta}</div>
 </header>"#,
         inicio = t.inicio,
         dica = t.pesquisar_dica,
@@ -379,7 +473,8 @@ async fn opiniao(State(e): State<Compartilhado>, h: HeaderMap, Form(o): Form<Opi
     if !mesma_origem(&h) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let r = e.banco.lock().unwrap().opinar(&o.id, o.gostou == 1);
+    let eu = quem!(e, h);
+    let r = e.bancos(&[&eu]).and_then(|m| m[&eu].opinar(&o.id, o.gostou == 1));
     match r {
         Ok(()) if h.contains_key("x-garimpo") => StatusCode::NO_CONTENT.into_response(),
         Ok(()) => Redirect::to(volta_segura(o.volta.as_deref())).into_response(),
@@ -397,10 +492,11 @@ async fn bloquear(State(e): State<Compartilhado>, h: HeaderMap, Form(b): Form<Bl
     if !mesma_origem(&h) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let r = {
-        let banco = e.banco.lock().unwrap();
+    let eu = quem!(e, h);
+    let r = e.bancos(&[&eu]).and_then(|m| {
+        let banco = &m[&eu];
         banco.bloquear_canal(&b.id).and_then(|_| banco.opinar(&b.id, false))
-    };
+    });
     match r {
         Ok(()) if h.contains_key("x-garimpo") => StatusCode::NO_CONTENT.into_response(),
         Ok(()) => Redirect::to(volta_segura(b.volta.as_deref())).into_response(),
@@ -429,9 +525,10 @@ struct PedidoAjustes {
 }
 
 async fn ajustes(State(e): State<Compartilhado>, h: HeaderMap, Query(p): Query<PedidoAjustes>) -> Response {
-    let cfg = e.cfg();
+    let eu = quem!(e, h);
+    let cfg = e.cfg(&eu);
     let primeira_vez = cfg.temas.is_empty();
-    let salva = e.banco.lock().unwrap().ajuste("lingua").ok().flatten();
+    let salva = e.bancos(&[&eu]).ok().and_then(|m| m[&eu].ajuste("lingua").ok().flatten());
     // Língua desta página: a que a pessoa tocou, a já escolhida, ou (na primeira vez) a do navegador.
     let l = match p.lingua.as_deref() {
         Some("en") => "en",
@@ -474,11 +571,11 @@ async fn ajustes(State(e): State<Compartilhado>, h: HeaderMap, Query(p): Query<P
             c = if l == codigo { r#" aria-current="true""# } else { "" },
         )
     };
-    let erro = match p.erro.as_deref() {
-        Some("assunto") => format!(r#"<p class="erro" role="alert">{}</p>"#, t.falta_assunto),
-        Some("idioma") => format!(r#"<p class="erro" role="alert">{}</p>"#, t.falta_idioma),
-        _ => String::new(),
+    let erro = match p.erro.as_deref().and_then(|x| mensagem_de_erro(t, x)) {
+        Some(m) => format!(r#"<p class="erro" role="alert">{m}</p>"#),
+        None => String::new(),
     };
+    let conta = if primeira_vez { String::new() } else { secao_conta(&e, &eu, t) };
     let (titulo, intro, botao) = if primeira_vez {
         (t.boas_vindas, format!(r#"<p class="intro">{}</p><p class="cinza">{}</p>"#, t.boas_vindas_texto, t.sem_login), t.comecar)
     } else {
@@ -518,10 +615,11 @@ async fn ajustes(State(e): State<Compartilhado>, h: HeaderMap, Query(p): Query<P
     <p class="cinza">{tx_gosto_dica}</p>
     <textarea name="gosto" rows="3" maxlength="1000">{gosto}</textarea>
   </section>
+  {conta}
   <button class="botao" type="submit">{botao}</button>
 </form>
 </main>"#,
-        topo = if primeira_vez { topo_simples(t) } else { topo(None, t) },
+        topo = if primeira_vez { topo_simples(t) } else { topo(None, t, e.rotulo(&eu).as_deref()) },
         tx_lingua = t.lingua_tela,
         pt = lingua_link("pt", "Português"),
         en = lingua_link("en", "English"),
@@ -546,11 +644,12 @@ async fn salvar_ajustes(State(e): State<Compartilhado>, h: HeaderMap, corpo: Str
     if !mesma_origem(&h) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let eu = quem!(e, h);
     let campos = ler_formulario(&corpo);
     let valores = |nome: &str| campos.iter().filter(|(k, _)| k == nome).map(|(_, v)| v.trim().to_string()).collect::<Vec<_>>();
     let um = |nome: &str| valores(nome).into_iter().next().unwrap_or_default();
 
-    let antes = e.cfg();
+    let antes = e.cfg(&eu);
     let lingua = if um("lingua") == "en" { "en" } else { "pt" };
     let idiomas: Vec<String> = valores("idioma").into_iter().filter(|i| i == "pt" || i == "en").collect();
     let mut temas: Vec<Tema> = Vec::new();
@@ -581,7 +680,8 @@ async fn salvar_ajustes(State(e): State<Compartilhado>, h: HeaderMap, corpo: Str
     }
 
     let r = (|| -> anyhow::Result<()> {
-        let b = e.banco.lock().unwrap();
+        let m = e.bancos(&[&eu])?;
+        let b = &m[&eu];
         if lingua != antes.geral.lingua {
             // Os vídeos já avaliados passam a mostrar o tema com o nome na língua nova.
             for a in ASSUNTOS {
@@ -600,9 +700,320 @@ async fn salvar_ajustes(State(e): State<Compartilhado>, h: HeaderMap, corpo: Str
     // Assunto ou idioma novo: já começa a procurar, sem esperar a próxima rodada.
     let novos = temas.iter().any(|x| !antes.temas.contains(x)) || idiomas.iter().any(|i| !antes.filtro.idiomas.contains(i));
     if novos {
-        crate::comecar_rodada(&e.caminho_config);
+        crate::comecar_rodada(&e.caminho_config, &eu);
     }
-    Redirect::to("/").into_response()
+    // Nome, senha e perfis novos.
+    match salvar_conta(&e, &eu, &campos) {
+        Ok(Some(ficha)) => {
+            // A senha mudou e as entradas antigas caíram: este aparelho continua dentro.
+            ([(header::SET_COOKIE, cookie_de_entrada(&ficha, &h))], Redirect::to("/")).into_response()
+        }
+        Ok(None) => Redirect::to("/").into_response(),
+        Err(codigo) => Redirect::to(&format!("/ajustes?erro={codigo}")).into_response(),
+    }
+}
+
+/// Parte de baixo dos Ajustes: nome e senha do perfil; para o perfil principal, os outros perfis.
+fn secao_conta(e: &Estado, eu: &str, t: &Textos) -> String {
+    let todas = e.pessoas();
+    let Some(minha) = todas.iter().find(|p| p.id == eu) else { return String::new() };
+    let atual = if minha.senha.is_some() {
+        format!(
+            r#"<label class="campo"><span>{}</span><input type="password" name="senha_atual" autocomplete="current-password"></label>"#,
+            t.senha_atual
+        )
+    } else {
+        String::new()
+    };
+    let mut s = format!(
+        r#"<section>
+    <h2>{tx_conta}</h2>
+    <p class="cinza">{tx_dica}</p>
+    <label class="campo"><span>{tx_nome}</span><input name="nome_perfil" value="{nome}" maxlength="30" autocomplete="username"></label>
+    {atual}
+    <label class="campo"><span>{tx_nova}</span><input type="password" name="senha_nova" minlength="{min}" autocomplete="new-password"></label>
+  </section>"#,
+        tx_conta = t.conta,
+        tx_dica = t.senha_dica,
+        tx_nome = t.nome_perfil,
+        nome = esc(&minha.nome),
+        tx_nova = t.senha_nova,
+        min = pessoas::SENHA_MINIMA,
+    );
+    if eu == PRINCIPAL {
+        let outros: String = todas
+            .iter()
+            .filter(|p| p.id != PRINCIPAL)
+            .map(|p| {
+                format!(
+                    r#"<label class="campo"><span>{}</span><input type="password" name="senha_{}" minlength="{}" autocomplete="new-password"></label>"#,
+                    esc(&t.senha_de.replace("{nome}", if p.nome.is_empty() { t.sem_nome } else { &p.nome })),
+                    p.id,
+                    pessoas::SENHA_MINIMA
+                )
+            })
+            .collect();
+        s.push_str(&format!(
+            r#"
+  <section>
+    <h2>{tx_perfis}</h2>
+    <p class="cinza">{tx_dica}</p>
+    {outros}
+    <details class="outro">
+      <summary>{tx_novo}</summary>
+      <label class="campo"><span>{tx_nome}</span><input name="novo_nome" maxlength="30" autocomplete="off"></label>
+      <label class="campo"><span>{tx_senha}</span><input type="password" name="novo_senha" minlength="{min}" autocomplete="new-password"></label>
+    </details>
+  </section>"#,
+            tx_perfis = t.perfis,
+            tx_dica = t.perfis_dica,
+            tx_novo = t.novo_perfil,
+            tx_nome = t.nome,
+            tx_senha = t.senha,
+            min = pessoas::SENHA_MINIMA,
+        ));
+    }
+    s
+}
+
+/// Guarda nome, senha e perfis novos. Devolve uma ficha nova se a senha de quem está
+/// usando mudou, ou o código do erro.
+fn salvar_conta(e: &Estado, eu: &str, campos: &[(String, String)]) -> Result<Option<String>, &'static str> {
+    let cru = |nome: &str| campos.iter().find(|(k, _)| k == nome).map(|(_, v)| v.clone()).unwrap_or_default();
+    let tem = |nome: &str| campos.iter().any(|(k, _)| k == nome);
+    let m = e.bancos(&[PRINCIPAL]).map_err(|_| "banco")?;
+    let principal = &m[PRINCIPAL];
+    let todas = pessoas::lista(principal).map_err(|_| "banco")?;
+    let Some(minha) = todas.iter().find(|p| p.id == eu).cloned() else { return Ok(None) };
+    let curta = |s: &str| s.chars().count() < pessoas::SENHA_MINIMA;
+
+    let mut nome = minha.nome.clone();
+    if tem("nome_perfil") {
+        let novo = cru("nome_perfil").trim().to_string();
+        if novo != minha.nome {
+            if pessoas::nome_em_uso(&todas, &novo, eu) {
+                return Err("nome_repetido");
+            }
+            if novo.is_empty() && minha.senha.is_some() {
+                return Err("nome_falta");
+            }
+            pessoas::renomear(principal, eu, &novo).map_err(|_| "banco")?;
+            nome = novo;
+        }
+    }
+    let mut ficha = None;
+    let nova = cru("senha_nova");
+    if !nova.is_empty() {
+        if curta(&nova) {
+            return Err("senha_curta");
+        }
+        if minha.senha.is_some() && !pessoas::senha_confere(&minha, &cru("senha_atual")) {
+            return Err("senha_atual");
+        }
+        if nome.trim().is_empty() {
+            return Err("nome_falta");
+        }
+        pessoas::definir_senha(principal, eu, &nova).map_err(|_| "banco")?;
+        let f = pessoas::nova_ficha();
+        principal.criar_sessao(&f, eu).map_err(|_| "banco")?;
+        ficha = Some(f);
+    }
+    if eu != PRINCIPAL {
+        return Ok(ficha);
+    }
+    // Só o perfil principal cuida dos outros perfis.
+    let todas = pessoas::lista(principal).map_err(|_| "banco")?;
+    let tenho_senha = todas.iter().any(|p| p.id == PRINCIPAL && p.senha.is_some());
+    for p in todas.iter().filter(|p| p.id != PRINCIPAL) {
+        let s = cru(&format!("senha_{}", p.id));
+        if s.is_empty() {
+            continue;
+        }
+        if !tenho_senha {
+            return Err("sua_senha");
+        }
+        if curta(&s) {
+            return Err("senha_curta");
+        }
+        if p.nome.trim().is_empty() {
+            return Err("nome_falta");
+        }
+        pessoas::definir_senha(principal, &p.id, &s).map_err(|_| "banco")?;
+    }
+    let novo_nome = cru("novo_nome").trim().to_string();
+    if !novo_nome.is_empty() {
+        if pessoas::nome_em_uso(&todas, &novo_nome, "") {
+            return Err("nome_repetido");
+        }
+        let senha = cru("novo_senha");
+        let protegido = pessoas::protegido(&todas);
+        if senha.is_empty() && protegido {
+            return Err("senha_curta");
+        }
+        if !senha.is_empty() {
+            if !tenho_senha {
+                return Err("sua_senha");
+            }
+            if curta(&senha) {
+                return Err("senha_curta");
+            }
+        }
+        pessoas::criar(principal, &novo_nome, (!senha.is_empty()).then_some(senha.as_str())).map_err(|_| "banco")?;
+    }
+    Ok(ficha)
+}
+
+fn mensagem_de_erro(t: &Textos, codigo: &str) -> Option<&'static str> {
+    Some(match codigo {
+        "assunto" => t.falta_assunto,
+        "idioma" => t.falta_idioma,
+        "senha" => t.erro_senha,
+        "muitas" => t.erro_muitas,
+        "senha_curta" => t.erro_senha_curta,
+        "senha_atual" => t.erro_senha_atual,
+        "nome_repetido" => t.erro_nome_repetido,
+        "nome_falta" => t.erro_nome_falta,
+        "sua_senha" => t.erro_sua_senha,
+        _ => return None,
+    })
+}
+
+// ---------- entrar e sair
+
+#[derive(Deserialize)]
+struct PedidoEntrada {
+    erro: Option<String>,
+}
+
+async fn entrar(State(e): State<Compartilhado>, h: HeaderMap, Query(p): Query<PedidoEntrada>) -> Response {
+    let todas = e.pessoas();
+    let protegido = pessoas::protegido(&todas);
+    if !protegido && todas.len() == 1 {
+        return Redirect::to("/").into_response();
+    }
+    let cfg = e.cfg(PRINCIPAL);
+    let l = if e.bancos(&[PRINCIPAL]).ok().and_then(|m| m[PRINCIPAL].ajuste("lingua").ok().flatten()).is_some() {
+        cfg.geral.lingua.as_str()
+    } else {
+        lingua_do_navegador(&h).unwrap_or(&cfg.geral.lingua)
+    };
+    let t = textos::de(l);
+    let erro = match p.erro.as_deref().and_then(|x| mensagem_de_erro(t, x)) {
+        Some(m) => format!(r#"<p class="erro" role="alert">{m}</p>"#),
+        None => String::new(),
+    };
+    let miolo = if protegido {
+        format!(
+            r#"<form class="entrada" method="post" action="/entrar">
+  <label class="campo"><span>{tx_nome}</span><input name="nome" autocomplete="username" autocapitalize="words" required autofocus></label>
+  <label class="campo"><span>{tx_senha}</span><input type="password" name="senha" autocomplete="current-password" required></label>
+  <button class="botao" type="submit">{tx_entrar}</button>
+</form>"#,
+            tx_nome = t.nome,
+            tx_senha = t.senha,
+            tx_entrar = t.entrar,
+        )
+    } else {
+        let botoes: String = todas
+            .iter()
+            .map(|p| {
+                let nome = if p.nome.is_empty() { t.sem_nome.to_string() } else { p.nome.clone() };
+                let inicial = nome.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+                let tom = nome.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) % 360;
+                format!(
+                    r#"<form method="post" action="/entrar"><input type="hidden" name="id" value="{id}"><button class="pessoa"><span class="rosto" style="background:hsl({tom} 45% 38%)">{inicial}</span><span>{nome}</span></button></form>"#,
+                    id = esc(&p.id),
+                    inicial = esc(&inicial),
+                    nome = esc(&nome),
+                )
+            })
+            .collect();
+        format!(r#"<div class="pessoas">{botoes}</div>"#)
+    };
+    let corpo = format!(
+        r#"{topo}
+<main class="ajustes porta">
+<h1>{titulo}</h1>
+{erro}
+{miolo}
+</main>"#,
+        topo = topo_simples(t),
+        titulo = if protegido { t.entrar } else { t.quem_assiste },
+    );
+    Html(pagina(if protegido { t.entrar } else { t.quem_assiste }, &corpo, t)).into_response()
+}
+
+async fn fazer_entrada(State(e): State<Compartilhado>, h: HeaderMap, corpo: String) -> Response {
+    if !mesma_origem(&h) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let campos = ler_formulario(&corpo);
+    let cru = |nome: &str| campos.iter().find(|(k, _)| k == nome).map(|(_, v)| v.clone()).unwrap_or_default();
+    let todas = e.pessoas();
+    let id = if pessoas::protegido(&todas) {
+        let nome = cru("nome").trim().to_lowercase();
+        {
+            let mut f = e.falhas.lock().unwrap();
+            f.retain(|_, (_, quando)| quando.elapsed() < Duration::from_secs(15 * 60));
+            if f.get(&nome).is_some_and(|(n, _)| *n >= 5) {
+                return Redirect::to("/entrar?erro=muitas").into_response();
+            }
+        }
+        match pessoas::conferir(&todas, &nome, &cru("senha")) {
+            Some(id) => {
+                e.falhas.lock().unwrap().remove(&nome);
+                id
+            }
+            None => {
+                e.falhas.lock().unwrap().entry(nome).or_insert((0, Instant::now())).0 += 1;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                return Redirect::to("/entrar?erro=senha").into_response();
+            }
+        }
+    } else {
+        let id = cru("id");
+        if !todas.iter().any(|p| p.id == id) {
+            return Redirect::to("/entrar").into_response();
+        }
+        id
+    };
+    let ficha = pessoas::nova_ficha();
+    let ok = e.bancos(&[PRINCIPAL]).and_then(|m| m[PRINCIPAL].criar_sessao(&ficha, &id));
+    if ok.is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "erro ao entrar").into_response();
+    }
+    ([(header::SET_COOKIE, cookie_de_entrada(&ficha, &h))], Redirect::to("/")).into_response()
+}
+
+async fn sair(State(e): State<Compartilhado>, h: HeaderMap) -> Response {
+    if !mesma_origem(&h) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some(ficha) = cookie(&h, COOKIE) {
+        let _ = e.bancos(&[PRINCIPAL]).and_then(|m| m[PRINCIPAL].apagar_sessao(&ficha));
+    }
+    let apagar = format!("{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax");
+    ([(header::SET_COOKIE, apagar)], Redirect::to("/entrar")).into_response()
+}
+
+/// A ficha fica guardada no navegador por 400 dias: a pessoa digita a senha uma vez.
+fn cookie_de_entrada(ficha: &str, h: &HeaderMap) -> String {
+    // Pela internet (https), a ficha só viaja com o cadeado.
+    let https = h.get("x-forwarded-proto").and_then(|v| v.to_str().ok()) == Some("https");
+    format!(
+        "{COOKIE}={ficha}; Path=/; Max-Age=34560000; HttpOnly; SameSite=Lax{}",
+        if https { "; Secure" } else { "" }
+    )
+}
+
+fn cookie(h: &HeaderMap, nome: &str) -> Option<String> {
+    h.get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|par| par.trim().split_once('='))
+        .find(|(k, v)| *k == nome && v.len() == 64 && v.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|(_, v)| v.to_string())
 }
 
 /// Lê o corpo de um formulário (aceita o mesmo nome várias vezes, como nas caixas de marcar).

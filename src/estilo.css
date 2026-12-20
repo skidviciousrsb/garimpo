@@ -421,3 +421,28 @@ body.sem-rolar { overflow: hidden; }
   .faixa-aviso { margin: 0 12px 12px; }
   .botao { width: 100%; }
 }
+
+/* ---------- perfis e entrada */
+
+.espaco { gap: 8px; align-items: center; }
+.conta summary { list-style: none; cursor: pointer; display: grid; place-items: center; width: 40px; height: 40px; }
+.conta summary::-webkit-details-marker { display: none; }
+.conta .avatar { width: 32px; height: 32px; font-size: 15px; }
+.conta .menu-lista { right: 0; left: auto; top: 44px; min-width: 200px; }
+.conta-nome { margin: 0; padding: 10px 16px 6px; font-weight: 600; }
+
+.porta { max-width: 420px; text-align: left; }
+.porta h1 { margin-top: 40px; }
+.entrada .botao { width: 100%; }
+.pessoas { display: flex; flex-wrap: wrap; gap: 24px; margin-top: 24px; }
+.pessoa {
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  background: none; border: 0; color: var(--texto);
+  font: inherit; font-size: 16px; cursor: pointer;
+}
+.rosto {
+  width: 96px; height: 96px; border-radius: 16px;
+  display: grid; place-items: center;
+  font-size: 40px; font-weight: 700; color: #fff;
+}
+.pessoa:hover .rosto, .pessoa:focus-visible .rosto { outline: 3px solid var(--texto); outline-offset: 3px; }

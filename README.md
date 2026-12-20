@@ -154,9 +154,29 @@ systemctl --user enable --now garimpo-tela.service garimpo-rodada.timer
 loginctl enable-linger "$USER"   # keep running after you log out
 ```
 
-### On your phone
+## Profiles and passwords
 
-The page has no password, so **don't expose it to the internet**. Use a private network such as [Tailscale](https://tailscale.com): set `endereco` under `[web]` to the computer's address on that network (for example `100.x.y.z:8470`). A VPN in the browser may block access to the private network.
+Several people can share one Garimpo. Each profile has its own topics, languages, taste, likes and blocked channels; AI spending is added up under one monthly cap.
+
+- **Create a profile:** Settings (gear icon) → Profiles → New profile. Only the first profile can do this.
+- **Who's watching?** With more than one profile, the page asks who is watching, once per device.
+- **Passwords:** under Settings → Your profile, give your profile a name and a password. From then on Garimpo asks for name and password once on each device and remembers it for over a year. The first profile can also set the other profiles' passwords.
+- **Forgot it?** On the computer running Garimpo: `garimpo -c garimpo.toml senha "Name"`. `garimpo perfis` lists the profiles.
+
+Five wrong passwords in a row lock that name for 15 minutes.
+
+## Open it from anywhere
+
+Without passwords, keep the page private: use [Tailscale](https://tailscale.com) and set `endereco` under `[web]` to the computer's address on that network (for example `100.x.y.z:8470`). A VPN in the browser may block access to the private network.
+
+To open it on a real domain, from any phone or browser, **set a password on every profile first**. Then use a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) (free): it works without a fixed IP address and without opening ports on your router.
+
+```bash
+cloudflared tunnel login
+cloudflared tunnel create garimpo
+cloudflared tunnel route dns garimpo garimpo.your-domain.com
+cloudflared tunnel run --url http://127.0.0.1:8470 garimpo
+```
 
 ## Cost
 

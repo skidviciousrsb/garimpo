@@ -130,6 +130,11 @@ impl Banco {
              CREATE TABLE IF NOT EXISTS ajustes (
                chave TEXT PRIMARY KEY,
                valor TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS sessoes (
+               ficha TEXT PRIMARY KEY,
+               pessoa TEXT NOT NULL,
+               criada TEXT NOT NULL DEFAULT (datetime('now'))
              );",
         )?;
         let b = Self { con };
@@ -172,6 +177,35 @@ impl Banco {
                 cfg.temas = temas;
             }
         }
+        Ok(())
+    }
+
+    // ---------- quem está conectado (só no banco principal)
+
+    pub fn criar_sessao(&self, ficha: &str, pessoa: &str) -> Result<()> {
+        self.con.execute("INSERT INTO sessoes (ficha,pessoa) VALUES (?1,?2)", params![ficha, pessoa])?;
+        Ok(())
+    }
+
+    /// Dono da ficha, se ela existir e tiver menos de 400 dias.
+    pub fn sessao(&self, ficha: &str) -> Result<Option<String>> {
+        Ok(self
+            .con
+            .query_row(
+                "SELECT pessoa FROM sessoes WHERE ficha=?1 AND criada > datetime('now','-400 days')",
+                [ficha],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn apagar_sessao(&self, ficha: &str) -> Result<()> {
+        self.con.execute("DELETE FROM sessoes WHERE ficha=?1", [ficha])?;
+        Ok(())
+    }
+
+    pub fn apagar_sessoes_de(&self, pessoa: &str) -> Result<()> {
+        self.con.execute("DELETE FROM sessoes WHERE pessoa=?1", [pessoa])?;
         Ok(())
     }
 

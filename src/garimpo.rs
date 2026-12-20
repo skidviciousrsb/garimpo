@@ -120,21 +120,24 @@ fn gritando(titulo: &str) -> bool {
 }
 
 pub struct Placar {
+    /// Vídeos tirados da fila nesta vez (julgados, descartados ou com erro).
+    pub vistos: usize,
     pub julgados: usize,
     pub aprovados: usize,
     pub custo: f64,
     pub parou_no_teto: bool,
 }
 
-pub async fn julgar(cfg: &Config, banco: &Banco, yt: &YouTube, juiz: &Juiz, limite: usize) -> Result<Placar> {
-    let mut p = Placar { julgados: 0, aprovados: 0, custo: 0.0, parou_no_teto: false };
+/// `caixa` é o banco onde fica o gasto do mês (o do perfil principal, um teto só para todos).
+pub async fn julgar(cfg: &Config, banco: &Banco, caixa: &Banco, yt: &YouTube, juiz: &Juiz, limite: usize) -> Result<Placar> {
+    let mut p = Placar { vistos: 0, julgados: 0, aprovados: 0, custo: 0.0, parou_no_teto: false };
     let gostei = banco.exemplos(true, 15)?;
     let nao_gostei = banco.exemplos(false, 15)?;
     // Erro seguido demais (internet caiu, YouTube recusou, IA fora do ar): para a rodada
     // e deixa o resto na fila para a próxima, em vez de perder os vídeos.
     let mut erros_seguidos = 0;
     for v in banco.para_julgar(limite)? {
-        if banco.gasto_do_mes()? >= cfg.ia.teto_mensal_usd {
+        if caixa.gasto_do_mes()? >= cfg.ia.teto_mensal_usd {
             p.parou_no_teto = true;
             break;
         }
@@ -142,6 +145,7 @@ pub async fn julgar(cfg: &Config, banco: &Banco, yt: &YouTube, juiz: &Juiz, limi
             eprintln!("5 erros seguidos: paro aqui e tento na próxima rodada");
             break;
         }
+        p.vistos += 1;
         let det = match yt.detalhes(&v.id).await {
             Ok(d) => d,
             Err(e) => {
@@ -226,7 +230,7 @@ pub async fn julgar(cfg: &Config, banco: &Banco, yt: &YouTube, juiz: &Juiz, limi
                     &cfg.ia.modelo,
                     r.custo,
                 )?;
-                banco.somar_gasto(r.custo)?;
+                caixa.somar_gasto(r.custo)?;
                 p.julgados += 1;
                 p.custo += r.custo;
                 if nota >= cfg.ia.nota_minima {

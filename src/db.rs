@@ -154,6 +154,12 @@ impl Banco {
              CREATE TABLE IF NOT EXISTS favoritos (
                video_id TEXT PRIMARY KEY,
                em TEXT NOT NULL DEFAULT (datetime('now'))
+             );
+             CREATE TABLE IF NOT EXISTS exibidos (
+               video_id TEXT PRIMARY KEY,
+               vezes INTEGER NOT NULL,
+               visita TEXT NOT NULL,
+               em TEXT NOT NULL DEFAULT (datetime('now'))
              );",
         )?;
         let b = Self { con };
@@ -469,14 +475,15 @@ impl Banco {
         Ok(())
     }
 
-    /// Lista para a tela: vídeos aprovados, sem opinião ainda (ou todos, se `tudo`).
-    /// `busca` filtra por título ou canal.
+    /// Lista para a tela: vídeos aprovados, sem opinião ainda e não assistidos (ou
+    /// todos, se `tudo`). `busca` filtra por título ou canal e acha também os já vistos.
     pub fn cartoes(&self, nota_minima: u8, tema: Option<&str>, tudo: bool, busca: Option<&str>) -> Result<Vec<Cartao>> {
         let sql = format!(
             "{SELECT_CARTAO}
              WHERE n.nota >= ?1 AND COALESCE(c.bloqueado,0)=0
                AND (?2 IS NULL OR n.tema=?2)
                AND (?3=1 OR o.video_id IS NULL)
+               AND (?3=1 OR ?4 IS NOT NULL OR COALESCE(a.segundos,0) < 10)
                AND (?4 IS NULL OR v.titulo LIKE '%'||?4||'%' OR v.canal LIKE '%'||?4||'%')
              ORDER BY n.nota DESC, COALESCE(v.publicado,'') DESC, n.julgado_em DESC
              LIMIT 200"
@@ -484,6 +491,43 @@ impl Banco {
         let mut st = self.con.prepare(&sql)?;
         let linhas = st.query_map(params![nota_minima as i64, tema, tudo as i64, busca], ler_cartao)?;
         Ok(linhas.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ---------- ordem da página inicial (ver mistura.rs)
+
+    /// Para cada vídeo aprovado: em quantas visitas anteriores ele apareceu no alto
+    /// da tela e há quantas horas a IA o aprovou. A visita atual não conta, para a
+    /// ordem não mudar quando a pessoa volta de um vídeo.
+    pub fn pesos(&self, visita: &str) -> Result<std::collections::HashMap<String, crate::mistura::Peso>> {
+        let mut st = self.con.prepare(
+            "SELECT n.video_id,
+                    COALESCE(e.vezes,0) - (COALESCE(e.visita,'')=?1),
+                    (julianday('now') - julianday(n.julgado_em)) * 24
+             FROM notas n LEFT JOIN exibidos e ON e.video_id=n.video_id",
+        )?;
+        let linhas = st.query_map([visita], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                crate::mistura::Peso {
+                    exibido: r.get::<_, i64>(1)?.max(0) as u32,
+                    horas: r.get::<_, Option<f64>>(2)?.unwrap_or(1e6),
+                },
+            ))
+        })?;
+        Ok(linhas.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Anota os vídeos que apareceram no alto da tela nesta visita (uma vez por visita).
+    pub fn marcar_exibidos(&self, ids: &[&str], visita: &str) -> Result<()> {
+        let mut st = self.con.prepare(
+            "INSERT INTO exibidos (video_id,vezes,visita) VALUES (?1,1,?2)
+             ON CONFLICT(video_id) DO UPDATE SET vezes=vezes+1, visita=?2, em=datetime('now')
+             WHERE visita<>?2",
+        )?;
+        for id in ids {
+            st.execute(params![id, visita])?;
+        }
+        Ok(())
     }
 
     // ---------- o que a pessoa assistiu e guardou (não muda o gosto da IA)
@@ -642,5 +686,25 @@ mod testes {
         // Favoritar não mexe na opinião (o gosto da IA continua igual).
         b.favoritar("fffffffffff", true).unwrap();
         assert_eq!(b.cartao("fffffffffff").unwrap().unwrap().opiniao, Some(1));
+    }
+
+    #[test]
+    fn assistido_sai_da_lista_e_exibido_conta_uma_vez_por_visita() {
+        let b = banco_com(&["ggggggggggg", "hhhhhhhhhhh"]);
+        assert_eq!(b.cartoes(7, None, false, None).unwrap().len(), 2);
+        b.marcar_assistido("ggggggggggg", 30, 1000).unwrap();
+        let ids: Vec<String> = b.cartoes(7, None, false, None).unwrap().into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["hhhhhhhhhhh"]);
+        // A busca ainda acha o que já foi visto.
+        assert_eq!(b.cartoes(7, None, false, Some("ggg")).unwrap().len(), 1);
+
+        b.marcar_exibidos(&["hhhhhhhhhhh"], "visita1").unwrap();
+        b.marcar_exibidos(&["hhhhhhhhhhh"], "visita1").unwrap();
+        // Na mesma visita não pesa (a ordem não muda ao voltar de um vídeo).
+        assert_eq!(b.pesos("visita1").unwrap()["hhhhhhhhhhh"].exibido, 0);
+        assert_eq!(b.pesos("visita2").unwrap()["hhhhhhhhhhh"].exibido, 1);
+        b.marcar_exibidos(&["hhhhhhhhhhh"], "visita2").unwrap();
+        assert_eq!(b.pesos("visita3").unwrap()["hhhhhhhhhhh"].exibido, 2);
+        assert!(b.pesos("visita3").unwrap()["hhhhhhhhhhh"].horas < 1.0);
     }
 }

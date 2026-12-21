@@ -24,7 +24,7 @@ Rode num computador com internet de casa. O YouTube costuma bloquear servidores 
 
 ## Como funciona
 
-1. **Coleta** (grátis): busca vídeos recentes de cada assunto, em cada idioma escolhido, e os vídeos novos dos canais de que você gostou.
+1. **Coleta** (grátis): busca vídeos recentes de cada assunto, em cada idioma escolhido, e os vídeos novos dos canais de que você gostou. A cada rodada a busca muda de jeito (mais relevantes, mais novos, página seguinte), para sempre chegar vídeo novo.
 2. **Filtro rápido** (grátis): descarta Shorts, transmissões ao vivo, vídeos curtos demais, idiomas que você não quer, títulos gritando e palavras proibidas.
 3. **Juiz** (IA): lê título, descrição e legenda, olha o tamanho do canal, dá a nota, escreve um resumo curto e marca caça-clique, desgraça, conselho vazio e propaganda.
 4. **Tela**: mostra os vídeos com nota 7 ou mais. O vídeo toca direto do YouTube para o seu navegador; assuntos, busca e opiniões respondem na hora.
@@ -146,6 +146,7 @@ Outros comandos: `coletar` (só busca, grátis), `julgar` (só dá as notas), `l
 
 ### Na tela
 
+- **Página inicial diferente a cada visita**: a ordem mistura a nota da IA, quão novo é o vídeo e um sorteio. O que você já viu no alto sem abrir vai descendo, e o que você assistiu sai da grade (vai para Continuar assistindo ou Histórico). Voltar de um vídeo mantém a mesma ordem; clique no logotipo para uma mistura nova.
 - **Continuar assistindo**: fechou o vídeo no meio, ele volta no alto da página inicial e recomeça de onde você parou. Uma barra dourada embaixo da capa mostra quanto você já viu.
 - **Histórico**: todos os vídeos que você assistiu, do mais recente para o mais antigo. Dá para tirar um ou limpar tudo.
 - **Favoritos**: toque em Favoritar no vídeo (ou no menu ⋮) para guardar. Favorito não muda o que a IA aprende do seu gosto; só Gostei e Não gostei mudam.

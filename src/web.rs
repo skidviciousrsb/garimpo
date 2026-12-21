@@ -4,6 +4,7 @@
 use crate::catalogo::{self, ASSUNTOS};
 use crate::config::{Config, Tema};
 use crate::db::{Banco, Cartao};
+use crate::mistura;
 use crate::pessoas::{self, PRINCIPAL, Pessoa};
 use crate::textos::{self, Textos, ha_quanto, nome_idioma, visualizacoes};
 use axum::{
@@ -81,6 +82,31 @@ impl Estado {
 type Compartilhado = Arc<Estado>;
 
 const COOKIE: &str = "garimpo";
+const COOKIE_VISITA: &str = "garimpo_visita";
+
+/// Cada visita tem a sua mistura de vídeos (ver mistura.rs). A semente fica num cookie
+/// que vence depois de 30 minutos sem abrir a página inicial: voltar de um vídeo mantém
+/// a ordem; entrar mais tarde traz outra. `nova` força uma mistura nova.
+fn visita(h: &HeaderMap, nova: bool) -> (String, u64) {
+    let guardada = if nova {
+        None
+    } else {
+        h.get_all(header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(';'))
+            .filter_map(|par| par.trim().split_once('='))
+            .find(|(k, v)| *k == COOKIE_VISITA && v.len() == 16 && v.chars().all(|c| c.is_ascii_hexdigit()))
+            .map(|(_, v)| v.to_string())
+    };
+    let v = guardada.unwrap_or_else(|| pessoas::nova_ficha()[..16].to_string());
+    let semente = u64::from_str_radix(&v, 16).unwrap_or(0);
+    (v, semente)
+}
+
+fn cookie_da_visita(v: &str) -> String {
+    format!("{COOKIE_VISITA}={v}; Path=/; Max-Age=1800; HttpOnly; SameSite=Lax")
+}
 
 /// Quem não entrou vai para a tela de entrada.
 macro_rules! quem {
@@ -136,6 +162,8 @@ pub async fn servir(cfg: Config, banco: Banco, caminho_config: std::path::PathBu
 struct Filtro {
     tema: Option<String>,
     q: Option<String>,
+    /// Clique no logotipo: mistura nova, como o botão de início das plataformas de vídeo.
+    novo: Option<String>,
 }
 
 async fn inicio(State(e): State<Compartilhado>, h: HeaderMap, Query(f): Query<Filtro>) -> Response {
@@ -147,6 +175,11 @@ async fn inicio(State(e): State<Compartilhado>, h: HeaderMap, Query(f): Query<Fi
     }
     let l = cfg.geral.lingua.as_str();
     let t = textos::de(l);
+    if f.novo.is_some() {
+        let (v, _) = visita(&h, true);
+        return ([(header::SET_COOKIE, cookie_da_visita(&v))], Redirect::to("/")).into_response();
+    }
+    let (id_visita, semente) = visita(&h, false);
     let tema = f.tema.filter(|t| !t.is_empty());
     let busca = f.q.map(|q| q.trim().to_string()).filter(|q| !q.is_empty());
     let (cartoes, continuar, gasto, (_, _, julgados, esperando)) = {
@@ -154,7 +187,7 @@ async fn inicio(State(e): State<Compartilhado>, h: HeaderMap, Query(f): Query<Fi
             return (StatusCode::INTERNAL_SERVER_ERROR, "erro no banco").into_response();
         };
         let b = &m[&eu];
-        match (
+        let mut lista = match (
             b.cartoes(cfg.ia.nota_minima, tema.as_deref(), false, busca.as_deref()),
             b.continuar(12),
             m[PRINCIPAL].gasto_do_mes(),
@@ -162,7 +195,18 @@ async fn inicio(State(e): State<Compartilhado>, h: HeaderMap, Query(f): Query<Fi
         ) {
             (Ok(c), Ok(k), Ok(g), Ok(r)) => (c, k, g, r),
             _ => return (StatusCode::INTERNAL_SERVER_ERROR, "erro no banco").into_response(),
+        };
+        // Sem busca, a ordem muda a cada visita; na busca, vale a nota.
+        if busca.is_none() {
+            let pesos = b.pesos(&id_visita).unwrap_or_default();
+            mistura::misturar(&mut lista.0, &pesos, semente);
+            // O que ficou no alto conta como "já mostrado": na próxima visita, desce.
+            let alto: Vec<&str> = lista.0.iter().take(12).map(|c| c.id.as_str()).collect();
+            if let Err(err) = b.marcar_exibidos(&alto, &id_visita) {
+                eprintln!("exibidos: {err}");
+            }
         }
+        lista
     };
 
     let mut chips = String::new();
@@ -247,7 +291,7 @@ async fn inicio(State(e): State<Compartilhado>, h: HeaderMap, Query(f): Query<Fi
         nada = t.nada,
         frases = frases_json(t),
     );
-    Html(pagina("Garimpo", &corpo, t)).into_response()
+    ([(header::SET_COOKIE, cookie_da_visita(&id_visita))], Html(pagina("Garimpo", &corpo, t))).into_response()
 }
 
 /// Onde o cartão aparece: muda o menu de três pontos e o que some ao opinar.
@@ -434,9 +478,11 @@ async fn ver(State(e): State<Compartilhado>, h: HeaderMap, Path(id): Path<String
         let c = b.cartao(&id).ok().flatten();
         let mut lista = b.cartoes(cfg.ia.nota_minima, None, false, None).unwrap_or_default();
         lista.retain(|x| x.id != id);
-        // Primeiro os do mesmo tema, como uma fila "a seguir".
+        // Mesma mistura da página inicial; depois, primeiro os do mesmo tema.
+        let (id_visita, semente) = visita(&h, false);
+        mistura::misturar(&mut lista, &b.pesos(&id_visita).unwrap_or_default(), semente);
         if let Some(c) = &c {
-            lista.sort_by_key(|x| (x.tema != c.tema, -x.nota));
+            lista.sort_by_key(|x| x.tema != c.tema);
         }
         lista.truncate(20);
         (c, lista)
@@ -540,7 +586,7 @@ fn topo(busca: Option<&str>, t: &Textos, perfil: Option<&str>) -> String {
     };
     format!(
         r#"<header class="topo">
-  <a class="marca" href="/" aria-label="{inicio}"><img src="/marca.svg" alt="" width="28" height="28"><span>Garimpo</span></a>
+  <a class="marca" href="/?novo=1" aria-label="{inicio}"><img src="/marca.svg" alt="" width="28" height="28"><span>Garimpo</span></a>
   <form class="busca" action="/" method="get" role="search">
     <input type="search" name="q" value="{q}" placeholder="{dica}" aria-label="{pesquisar}">
     <button aria-label="{pesquisar}">{lupa}</button>

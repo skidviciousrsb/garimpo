@@ -24,7 +24,7 @@ Run it on a computer with a home internet connection. YouTube often blocks data-
 
 ## How it works
 
-1. **Collect** (free): searches recent videos for each topic in each language you picked, plus new videos from channels you liked.
+1. **Collect** (free): searches recent videos for each topic in each language you picked, plus new videos from channels you liked. Each round searches a different way (most relevant, newest, next page), so new videos keep coming in.
 2. **Quick filter** (free): drops Shorts, live streams, very short videos, languages you don't want, all-caps titles and banned words.
 3. **Judge** (AI): reads the title, description and transcript, checks the channel size, gives a score, writes a short summary and flags clickbait, doom, empty advice and ads.
 4. **Page**: shows videos scoring 7 or more. The video streams straight from YouTube to your browser; topics, search and likes respond instantly.
@@ -144,6 +144,7 @@ Other commands: `coletar` (collect only, free), `julgar` (score only), `lista` (
 
 ### On the page
 
+- **A different home page each visit**: the order mixes the AI score, how new the video is and a shuffle. Videos you already saw at the top without opening move down, and videos you watched leave the grid (they go to Continue watching or History). Coming back from a video keeps the same order; click the logo for a fresh mix.
 - **Continue watching**: close a video halfway and it comes back at the top of the home page, starting where you stopped. A gold bar under each thumbnail shows how much you have seen.
 - **History**: every video you watched, newest first. Remove one, or clear it all.
 - **Favorites**: tap Favorite on a video (or in the ⋮ menu) to keep it. Favorites do not change what the AI learns about your taste; only Like and Dislike do.

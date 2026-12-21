@@ -3,6 +3,7 @@ mod config;
 mod db;
 mod garimpo;
 mod juiz;
+mod mistura;
 mod pessoas;
 mod textos;
 mod web;

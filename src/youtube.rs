@@ -72,18 +72,36 @@ impl YouTube {
     }
 
     /// Busca vídeos recentes. `periodo`: "semana" ou "mes". `idioma`: "pt", "en"...
-    pub async fn buscar(&self, texto: &str, idioma: &str, periodo: &str, limite: usize) -> Result<Vec<Achado>> {
-        // Filtros da própria busca do YouTube: tipo "vídeo" + data de envio.
-        let sp = if periodo == "semana" { "EgQIAxAB" } else { "EgQIBBAB" };
+    /// `jeito` muda a busca de uma rodada para outra, para não achar sempre os mesmos:
+    /// 0 = mais relevantes; 1 = mais novos; 2 = a página seguinte dos mais relevantes.
+    pub async fn buscar(&self, texto: &str, idioma: &str, periodo: &str, limite: usize, jeito: u8) -> Result<Vec<Achado>> {
+        // Filtros da própria busca do YouTube: tipo "vídeo" + data de envio (+ ordem).
+        let semana = periodo == "semana";
+        let sp = match (jeito, semana) {
+            (1, true) => "CAISBAgDEAE%3D",
+            (1, false) => "CAISBAgEEAE%3D",
+            (_, true) => "EgQIAxAB",
+            (_, false) => "EgQIBBAB",
+        };
         let url = format!(
             "https://www.youtube.com/results?search_query={}&sp={}",
             urlencoding::encode(texto),
             sp
         );
         let lang = format!("youtube:lang={idioma}");
-        let fim = limite.to_string();
+        let (inicio, fim) = if jeito == 2 { (limite + 1, 2 * limite) } else { (1, limite) };
+        let (inicio, fim) = (inicio.to_string(), fim.to_string());
         let d = self
-            .rodar(&["--flat-playlist", "--playlist-end", &fim, "--extractor-args", &lang, &url])
+            .rodar(&[
+                "--flat-playlist",
+                "--playlist-start",
+                &inicio,
+                "--playlist-end",
+                &fim,
+                "--extractor-args",
+                &lang,
+                &url,
+            ])
             .await?;
         Ok(entradas(&d, None))
     }

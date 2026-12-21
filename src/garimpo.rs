@@ -13,7 +13,12 @@ pub async fn coletar(cfg: &Config, banco: &Banco, yt: &YouTube) -> Result<usize>
     if cfg.temas.is_empty() {
         eprintln!("nenhum tema escolhido: abra a tela e escolha os assuntos / no topics yet: open the page and pick some");
     }
-    // 1. Buscas por tema, em cada idioma escolhido.
+    // 1. Buscas por tema, em cada idioma escolhido. A cada rodada a busca muda de
+    //    jeito (relevantes, mais novos, página seguinte), para trazer vídeos que
+    //    ainda não passaram pela IA.
+    let rodada: u64 = banco.ajuste("rodada")?.and_then(|v| v.parse().ok()).unwrap_or(0);
+    banco.definir_ajuste("rodada", &(rodada + 1).to_string())?;
+    let jeito = (rodada % 3) as u8;
     for tema in &cfg.temas {
         for (idioma, buscas) in &tema.buscas {
             // "*": assunto escrito pela pessoa, com palavras em qualquer idioma.
@@ -24,7 +29,7 @@ pub async fn coletar(cfg: &Config, banco: &Banco, yt: &YouTube) -> Result<usize>
             let lingua_busca = if livre { cfg.filtro.idiomas.first().unwrap_or(&cfg.geral.lingua) } else { idioma };
             let idioma_video = if livre { "?" } else { idioma.as_str() };
             for texto in buscas {
-                match yt.buscar(texto, lingua_busca, &cfg.geral.periodo, cfg.geral.resultados_por_busca).await {
+                match yt.buscar(texto, lingua_busca, &cfg.geral.periodo, cfg.geral.resultados_por_busca, jeito).await {
                     Ok(achados) => novos += guardar(cfg, banco, &achados, &tema.nome, idioma_video, "busca")?,
                     Err(e) => {
                         erros += 1;
